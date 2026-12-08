@@ -1,0 +1,175 @@
+<p align="center"><img src="Design/pommier-icon-256.png" width="128" alt="Pommier icon: an apple tree drawn as circuit traces growing out of a chip"></p>
+
+# Pommier
+
+*[Lire en français](README.md)*
+
+**Pool the memory of your Apple devices to run a language model that none of them could load alone.**
+
+A 35-billion-parameter model needs about 20 GB of memory. A 16 GB MacBook Air cannot load it. Neither can a 12 GB iPad. Together they can: Pommier cuts the model into slices of layers, gives each device one slice, and passes the computation from device to device for every token.
+
+Pommier (French for *apple tree*) is a proof of concept in support of local, frugal AI: use the hardware you already own, keep your data at home, download nothing you do not need.
+
+> **Status: early prototype, built in a day.** The engine and the numbers below are real and measured. The app works end to end on three devices: discovery, knock at the door, download, serving. Links are not encrypted yet. Do not expose it outside a network you trust.
+
+<p align="center">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
+<img src="docs/assets/app-trio-light.png" width="760" alt="The Pommier app on a Mac: the local API address, three devices with their layers and lent memory, and the model being served.">
+</picture>
+</p>
+
+*The app as it runs today, on three devices: a MacBook Air M5, an iPad Air M4 on a cable and a MacBook Air M3 on Wi-Fi. A real capture, 10.6 tokens per second measured on the last answer.*
+
+## Why
+
+Personal devices carry remarkable chips that sit idle most of the day. A recent iPad has a laptop-class processor and 12 GB of memory, and for many people it is used a few hours a week. Data centres run their chips close to full load around the clock; the machines in our bags and on our desks do almost nothing most of the time. That is compute already built, already paid for, and wasted.
+
+Meanwhile, modest open-weight models have become good enough for modest work: sorting documents, drafting replies, secretarial tasks. Those tasks are routinely sent to frontier models running on enormous clusters, which they do not need.
+
+Pommier is a small argument for another path: pool what you already own, run a model sized for the task, keep the data at home. Hardware improves fast, and the models that fit on a few personal devices will keep getting better. Sharing memory between devices is one way to make that frugal.
+
+### The idea beyond this prototype
+
+Pommier is a proof of concept, and also a small technical manifesto. Frontier models are worth using for hard problems. Most everyday work does not need them, and more and more of it will run locally. If local AI is where much of this is heading, it should be thought of as *distributed* local AI from the start.
+
+An organisation that already owns a fleet of recent machines owns an inference cluster it is not using. What matters is the chips and the links between them: recent Apple silicon with fast memory, on a good wired network. Such a fleet could serve a decent model for everyday tasks with no data centre involved, no resources burnt on the other side of the world, and some return on hardware that mostly sits idle.
+
+A single machine can host a model like this one only by being dedicated to it, or by being brought to its knees. Spread over several machines, each one gives a share and stays usable. None of the three devices this was built on can decently hold the model alone. Together they can.
+
+**What this prototype shows, and what it does not.** It shows that a modest model can be spread over a few machines without crippling them for daily use: each lends part of its memory and stays usable. That is the main point. Qwen 4 is only an example; the same approach is aimed, in time, at much larger models, the kind that need several hundred gigabytes of memory and that no desktop machine holds alone. A mixed fleet of a few well-equipped machines could host one. None of that is measured here. One caveat is already known: every machine added is one more network hop per token, so few machines are better, unless the network is very fast.
+
+It is also a bet on where hardware is going. Personal chips get faster every year and are increasingly built for neural networks. Open source and open weights are what make an AI that is replicable, frugal and close to the people who use it possible at all; this project is a small contribution to that.
+
+That is why v0.1 is deliberately narrow: one model, three kinds of link, known limits. It demonstrates an approach. The [roadmap](ROADMAP.md) lists where it could go.
+
+## What it does
+
+- **Runs one model across several devices.** Macs and iPads with an M-series chip each host a contiguous range of the model's layers.
+- **Each device downloads only its own slice**, straight from Hugging Face. An iPad hosting 17 of 40 layers fetches 8.7 GB, not 31 GB.
+- **Decides who hosts what.** Placement follows each device's lent memory and its chip's memory bandwidth: faster chips get more layers.
+- **Serves a local OpenAI-compatible API**, so any tool that speaks that format can use your orchard.
+- **Nothing else.** Pommier hosts inference. It is not a chat app, an agent framework or a harness.
+
+## What to expect
+
+Measured on real devices with Qwen 4 35B-A3B, 4-bit, 40 layers. Generation speed after warm-up; prompt reading is far faster (about 167 tokens/s on the Mac and iPad pair).
+
+| Orchard | Link | Speed | Time per token |
+|---|---|---|---|
+| MacBook Air M5 16 GB (23 layers) + iPad Air M4 12 GB (17 layers) | USB-C cable | 19 to 30 tokens/s | Mac 22 to 25 ms, iPad 22 to 26 ms, network 1.1 ms |
+| Same Mac and iPad | Direct wireless link, no cable (the link AirDrop uses) | 13.5 to 15.2 tokens/s | Mac 21 to 24 ms, iPad 22 to 23 ms, network 23 to 27 ms |
+| MacBook Air M5 16 GB (23 layers) + MacBook Air M3 24 GB (17 layers) | Wi-Fi | 14.5 to 14.8 tokens/s | M5 24 to 26 ms, M3 26 to 27 ms, network 17 ms |
+| MacBook Air M5 16 GB (12 layers) + iPad Air M4 12 GB (11 layers) + MacBook Air M3 24 GB (17 layers) | USB-C cable, then Wi-Fi | 13.3 to 13.6 tokens/s | M5 15 ms, iPad 14 ms, M3 26 ms, cable 1.1 ms, Wi-Fi 18 to 19 ms |
+
+The rows above were measured with the engine alone. Through the app, from discovery to the local API, on the same three devices lending only part of their memory (7 GB, 8.8 GB and 8 GB):
+
+| Orchard (app, end to end) | Link | Speed | Time per token |
+|---|---|---|---|
+| MacBook Air M5 (20 layers) + MacBook Air M3 (20 layers) | Wi-Fi | 13.8 tokens/s | not broken down |
+| MacBook Air M5 (13 layers) + iPad Air M4 (17 layers) + MacBook Air M3 (10 layers) | USB-C cable, then Wi-Fi | 10.7 to 11.6 tokens/s | M5 26 ms, iPad 24 ms, M3 22 ms, network 10 ms median, 74 ms at the 95th percentile |
+| Same three, with the image encoder (9 + 17 + 14 layers) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tokens/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile |
+
+In that last orchard a 1280 × 800 screenshot (1,036 prompt tokens) was read in 7.3 s and its text returned correctly.
+
+Three things learnt on the way, all in the code now: a device given more than it lends collapses (the iPad took 127 ms per token with 18 layers and 24 ms with 17, so the placement counts the runtime memory of a slice, not only its weights); the direct wireless link must not be mixed with the access point (the same trio ran at 2.1 to 2.6 tokens/s when one hop used it, with the Wi-Fi round trip at 112 ms on average during generation); and browsing or advertising on peer-to-peer Wi-Fi disturbs the radio (28 ms average round trip to the access point with spikes at 357 ms, against 3.4 ms once the app stops both while it serves).
+
+**Fast links are not tested yet.** The only cable measured is a plain USB-C cable between a Mac and an iPad. Neither Thunderbolt between two Macs nor Ethernet through a switch has been tried, although that is where the approach should be at its best.
+
+**The network is the part to improve.** Pommier works out of the box without a cable: devices find each other and talk directly, with no access point needed. That wireless hop currently costs 17 to 27 ms per token, against about 1 ms over a cable, so a wireless pair runs at roughly two thirds of the cabled speed. For the best performance today, connect the devices directly (USB-C or Thunderbolt) or put them on a fast wired network. A faster wireless transport is the first item on the roadmap; v0.1 does not attempt it.
+
+Memory used: 11.6 GB on the device hosting the first 23 layers (plus an 11.5 GB lookup table that stays on disk), 8.8 GB on the device hosting the last 17. With three devices the load spreads out: 6.3 GB on the M5 (12 layers), 6.0 GB on the iPad (11 layers), 8.8 GB on the M3. Three devices are slower than two here, because the third adds a Wi-Fi hop and the slowest chip; the gain is memory left free on each machine.
+
+**Be clear-eyed about speed.** A single machine with enough memory and a faster chip will beat an orchard of small ones: independent benchmarks put one M5 Max above 100 tokens/s on a model this size. Pommier does not make modest hardware fast. It lets modest hardware run a model it otherwise could not run at all.
+
+Two things set the speed:
+
+1. **Memory bandwidth of each chip.** Time per layer follows it closely: 0.96 ms per layer at 153 GB/s (M5), 1.30 ms at 120 GB/s (M4), 1.55 ms at 100 GB/s (M3). Devices compute one after another, so times add up; a slow device only costs for the layers it hosts.
+2. **The link between devices.** Only 16 KB cross the link per token, so bandwidth is irrelevant and latency is everything. A plain USB-C charging cable gives about 1 ms per token; Wi-Fi gave 17 ms on a good network.
+
+## How it works
+
+<p align="center"><img src="docs/assets/how-it-works.svg" width="820" alt="Three devices in a ring: each runs its own layers and passes a 16 KB state to the next; the last sends the next token back to the first."></p>
+
+- The first device turns token ids into a hidden state and runs its layers.
+- Each following device receives the state, runs its layers, and passes it on.
+- The last device picks the next token and sends it back to the first.
+- Every device keeps its own part of the conversation cache, so only the new token's state travels.
+
+The computation uses [MLX](https://github.com/ml-explore/mlx), Apple's array framework for Apple silicon.
+
+## Requirements
+
+- **To lend compute:** a Mac or iPad with an M-series chip (M1 or later).
+- **To use an orchard without contributing:** any device that can call the API.
+- macOS 14 or later, iPadOS 17 or later. GPU neural accelerators (M5 and later) need macOS 26.2 or later to be used by MLX.
+- On iPad, the app must stay on screen: iPadOS stops GPU work in the background. Pommier keeps the screen awake while a model runs.
+
+## Supported models
+
+| Model | Quantization | Memory needed | Status |
+|---|---|---|---|
+| Qwen 4 35B-A3B | 4-bit | about 20 GB, plus 11.5 GB on disk | Measured on two and three devices |
+
+**One model, on purpose.** v0.1 supports this single checkpoint so that there is one thing to keep working. If the approach holds for it, it can hold for others. Image input works: the device at the head of the chain encodes the image (0.9 GB more memory there, about 1 GB more while encoding) and the rest of the chain is unchanged. A 640×480 image costs 300 prompt tokens, a full-HD screenshot about 1,200. On a 16 GB Mac hosting 23 layers this is at the limit: a 300-token image passed, a 1,000-token one ran out of memory; give that device fewer layers when using images.
+
+Slicing is specific to a model architecture, so models are added one family at a time. Mixture-of-experts models with on-disk lookup tables suit this approach best: little memory is touched per token.
+
+## Repository layout
+
+| Folder | What it is | State |
+|---|---|---|
+| `Core/` | Shared types: devices, models, placement, controller protocol | Done, tested |
+| `Engine/` | Runs one slice of layers with MLX | Works, used for the measurements above |
+| `ModelStore/` | Downloads one slice with HTTP range requests; lists and deletes slices | Done, tested |
+| `Mesh/` | Pipeline between devices: wire protocol, transport, cable detection | Works, tested |
+| `Orchard/` | Control plane: discovery, knock at the door, placement, plan | Works, tested |
+| `Runtime/` | Ties the engine to the pipeline on a device | Works |
+| `API/` | Local OpenAI-compatible server | Works, tested |
+| `UI/` | SwiftUI interface for Mac and iPad | Works |
+| `App/` | The Mac app, the iPad app and a command-line tool | Works |
+| `Design/` | Icon and visual language | Icon done |
+| `scripts/` | Builds the Mac disk image | |
+| `docs/` | Reference documentation, diagrams, and dated studies in `docs/research/`. Start at [`docs/README.md`](docs/README.md) | |
+
+## Known limits
+
+- **No encryption yet.** A device joins only after someone accepts its knock at the door, but devices then talk in plaintext on the local network and a device's identity is claimed, not proven. Encrypted, authenticated links built on Apple's system frameworks are on the roadmap. Until then, use it only on a network you trust.
+- **Wireless links are slow and uneven.** Each wireless hop adds 17 to 27 ms per token, mostly from latency spikes. The cleanest setup is wired: every device on Ethernet through a switch, or Thunderbolt between Macs. A few desktop Macs on an office switch should make the network cost negligible (about 1 ms per hop measured over USB-C; Ethernet and Thunderbolt are not measured yet). Gigabit is enough for generation; faster links only help when reading very long prompts, where about 16 KB per prompt token crosses every hop.
+- **One request at a time**, greedy decoding, no sampling settings.
+- **The model's reasoning mode is off.**
+- **The first request after loading pays a warm-up** of several seconds on the first device.
+- **A device short on memory stalls.** With 23 layers on a 16 GB Mac, free memory drops to about 10% and a request after a pause can wait several seconds.
+- **Qwen 4 support depends on an unmerged pull request** of `mlx-swift-lm`, plus a small patch in `Engine/patches/`.
+- **iPad builds cannot be downloaded directly**: Apple requires TestFlight or the App Store.
+
+## Building
+
+The engine needs Xcode (Metal shaders are compiled by `xcodebuild`, not by plain SwiftPM).
+
+```sh
+cd Engine && ./fetch-deps.sh     # fetches mlx-swift-lm at the pinned revision and applies the patch
+cd ../Core && swift test
+cd ../ModelStore && swift test
+```
+
+The Mac app (needs [XcodeGen](https://github.com/yonaskolb/XcodeGen)):
+
+```sh
+cd App && xcodegen generate
+cd .. && scripts/make-dmg.sh     # produces build/Pommier-0.1.dmg, ad hoc signed
+```
+
+The iPad app builds from `App/Pommier.xcodeproj` (target `PommierNode`) with your own signing team.
+
+**Trying it.** Open the app on two devices on the same network, or joined by a USB-C cable. On one, click "Knock" next to the other; accept on the other. Then "Install" and "Start": each device downloads its part of the model from Hugging Face, and the app shows the address of the local API. No compiled build is distributed yet; the App Store release is being prepared (`docs/release/app-store.md`).
+
+## Contributing
+
+This started as a one-day build. If you can make it better, please do: more model families, faster links, better placement, measurements on chips we do not own. Open an issue with your device, chip, memory and the numbers you measured.
+
+Much of this code was written with a coding agent, and contributions made the same way are welcome: each package is small, has its own tests, and can be worked on in isolation. Say in the pull request what you verified on real devices and what you did not.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

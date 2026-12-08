@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<title>How Pommier runs one model across three devices</title>
+<rect width="960" height="430" fill="#ffffff"/>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker>
+</defs>
+<g fill="none" stroke="#000" stroke-width="3" stroke-linejoin="round">
+<rect x="60" y="120" width="220" height="150" rx="18"/>
+<rect x="370" y="120" width="220" height="150" rx="18"/>
+<rect x="680" y="120" width="220" height="150" rx="18"/>
+</g>
+<g fill="#000">
+<rect x="84" y="218" width="172" height="28" rx="6"/>
+<rect x="394" y="218" width="172" height="28" rx="6"/>
+<rect x="704" y="218" width="172" height="28" rx="6"/>
+</g>
+<g fill="#000" font-size="20" font-weight="600" text-anchor="middle">
+<text x="170" y="158">Device A</text>
+<text x="480" y="158">Device B</text>
+<text x="790" y="158">Device C</text>
+</g>
+<g fill="#000" font-size="14" text-anchor="middle">
+<text x="170" y="182">tokenizer, image encoder</text>
+<text x="170" y="201">embedding</text>
+<text x="480" y="191">its own slice only</text>
+<text x="790" y="182">output head</text>
+<text x="790" y="201">picks the next token</text>
+</g>
+<g fill="#fff" font-size="14" font-weight="600" text-anchor="middle">
+<text x="170" y="237">layers 0 to k</text>
+<text x="480" y="237">layers k to m</text>
+<text x="790" y="237">layers m to N</text>
+</g>
+<g fill="none" stroke="#000" stroke-width="3" marker-end="url(#a)">
+<path d="M280,195 L366,195"/>
+<path d="M590,195 L676,195"/>
+<path d="M860,270 L860,345 L100,345 L100,274"/>
+<path d="M20,60 L170,60 L170,116"/>
+</g>
+<g fill="#000" font-size="14" text-anchor="middle">
+<text x="325" y="180">state</text>
+<text x="325" y="216">16 KB</text>
+<text x="635" y="180">state</text>
+<text x="635" y="216">16 KB</text>
+<text x="480" y="370">next token: a few bytes back to the first device</text>
+<text x="95" y="48">request (local API)</text>
+</g>
+<g fill="#000" font-size="13" text-anchor="middle">
+<text x="200" y="296">keeps its own cache</text>
+<text x="480" y="296">keeps its own cache</text>
+<text x="760" y="296">keeps its own cache</text>
+</g>
+<text x="480" y="410" fill="#000" font-size="13" text-anchor="middle">One loop per generated token. Each device downloads and loads only the layers it hosts.</text>
+</svg>

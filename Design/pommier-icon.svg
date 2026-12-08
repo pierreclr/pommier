@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>Pommier</title>
+<rect x="100" y="100" width="824" height="824" rx="186" fill="#ffffff" stroke="#d4d4d4" stroke-width="3"/>
+<g transform="translate(512 528) scale(0.74) translate(-512 -540)">
+<g fill="none" stroke="#000" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+<path d="M624,830 L624,700 L744,580 L862,580"/>
+<path d="M596,830 L596,650 L726,520 L812,520 L884,448"/>
+<path d="M726,520 L726,470"/>
+<path d="M568,830 L568,600 L678,490 L678,420 L788,310"/>
+<path d="M678,420 L678,370"/>
+<path d="M540,830 L540,540 L600,480 L600,300 L680,220"/>
+<path d="M600,380 L640,340"/>
+<path d="M512,280 L562,230"/>
+<path d="M726,470 L776,420"/>
+<path d="M400,830 L400,700 L280,580 L162,580"/>
+<path d="M428,830 L428,650 L298,520 L212,520 L140,448"/>
+<path d="M298,520 L298,470"/>
+<path d="M456,830 L456,600 L346,490 L346,420 L236,310"/>
+<path d="M346,420 L346,370"/>
+<path d="M484,830 L484,540 L424,480 L424,300 L344,220"/>
+<path d="M424,380 L384,340"/>
+<path d="M512,280 L462,230"/>
+<path d="M298,470 L248,420"/>
+<path d="M512,830 L512,170"/>
+<rect x="352" y="830" width="320" height="76" rx="14"/>
+<path d="M392,906 L392,944"/>
+<path d="M432,906 L432,944"/>
+<path d="M472,906 L472,944"/>
+<path d="M512,906 L512,944"/>
+<path d="M552,906 L552,944"/>
+<path d="M592,906 L592,944"/>
+<path d="M632,906 L632,944"/>
+</g>
+<circle cx="862" cy="580" r="34" fill="#000"/>
+<circle cx="788" cy="310" r="34" fill="#000"/>
+<circle cx="680" cy="220" r="34" fill="#000"/>
+<circle cx="776" cy="420" r="34" fill="#000"/>
+<circle cx="162" cy="580" r="34" fill="#000"/>
+<circle cx="236" cy="310" r="34" fill="#000"/>
+<circle cx="344" cy="220" r="34" fill="#000"/>
+<circle cx="248" cy="420" r="34" fill="#000"/>
+<circle cx="512" cy="170" r="34" fill="#000"/>
+<circle cx="884" cy="448" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="678" cy="370" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="640" cy="340" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="562" cy="230" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="140" cy="448" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="346" cy="370" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="384" cy="340" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="462" cy="230" r="17" fill="#fff" stroke="#000" stroke-width="13"/>
+<circle cx="624" cy="868" r="9" fill="#000"/>
+</g>
+</svg>

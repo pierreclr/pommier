@@ -1,0 +1,198 @@
+diff --git a/Libraries/MLXLLM/Models/Qwen4Exp.swift b/Libraries/MLXLLM/Models/Qwen4Exp.swift
+index c752d20..b19e770 100644
+--- a/Libraries/MLXLLM/Models/Qwen4Exp.swift
++++ b/Libraries/MLXLLM/Models/Qwen4Exp.swift
+@@ -114,7 +114,7 @@ public final class Qwen4ExpModel: Module, LLMModel, KVCacheDimensionProvider,
+     }
+ 
+     public var excludedCheckpointNamespaces: [String] {
+-        ["mtp", "model.mtp", "language_model.mtp"]
++        ["mtp", "model.mtp", "language_model.mtp"] + model.stageExcludedNamespaces
+     }
+ 
+     public func sanitize(weights: [String: MLXArray]) throws -> [String: MLXArray] {
+@@ -163,3 +163,19 @@ extension Qwen4ExpModel {
+     public var toolCallFormat: ToolCallFormat? { .xmlFunction }
+     public var reasoningConfig: ReasoningConfig? { QwenReasoningProtocol.tagged }
+ }
++
++// MARK: - Pommier stage
++
++extension Qwen4ExpModel {
++    /// Run this stage's layers; see `Qwen4ExpModelInner.stageForward`.
++    public func stageForward(
++        ids: MLXArray, streams: MLXArray?, positions: MLXArray? = nil, cache: [KVCache]?
++    ) -> MLXArray {
++        model.stageForward(ids, streams: streams, positions: positions, cache: cache)
++    }
++
++    /// The logits `[B, 1, vocab]` of the last row of the last stage's streams.
++    public func stageLogits(streams: MLXArray) -> MLXArray {
++        logits(model.stageMix(streams[0..., (-1)..., 0...]))
++    }
++}
+diff --git a/Libraries/MLXLMCommon/Models/Qwen4Exp.swift b/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
+index 1d0ad8d..653fca4 100644
+--- a/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
++++ b/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
+@@ -1990,8 +1990,16 @@ private final class Qwen4ExpDecoderLayer: Module {
+     }
+ }
+ 
++/// Pommier: the slice of decoder layers this process holds. Set before the model is built; `nil`
++/// holds every layer. A stage builds and loads only its layers, renumbered from zero.
++public enum Qwen4ExpStage {
++    nonisolated(unsafe) public static var layerRange: Range<Int>? = nil
++}
++
+ package final class Qwen4ExpModelInner: Module {
+     let configuration: Qwen4ExpTextConfiguration
++    /// Pommier: the checkpoint layers this model holds.
++    package let stageRange: Range<Int>
+     let hc: Int
+     let firstAttention: Int
+     let firstLinear: Int
+@@ -2005,11 +2013,16 @@ package final class Qwen4ExpModelInner: Module {
+     package init(_ args: Qwen4ExpTextConfiguration) {
+         configuration = args
+         hc = args.hcCount
+-        firstAttention = args.layerTypes.firstIndex(of: "full_attention")!
+-        firstLinear = args.layerTypes.firstIndex(of: "linear_attention")!
++        let range = Qwen4ExpStage.layerRange ?? 0 ..< args.hiddenLayers
++        stageRange = range
++        // Indexes into this stage's layers and caches.
++        let kinds = range.map { args.layerTypes[$0] }
++        // A slice may hold one kind of layer only; the other kind's index is then never used.
++        firstAttention = kinds.firstIndex(of: "full_attention") ?? 0
++        firstLinear = kinds.firstIndex(of: "linear_attention") ?? 0
+         _embedTokens.wrappedValue = Embedding(
+             embeddingCount: args.vocabularySize, dimensions: args.hiddenSize)
+-        layers = (0 ..< args.hiddenLayers).map { Qwen4ExpDecoderLayer(args, layerIndex: $0) }
++        layers = range.map { Qwen4ExpDecoderLayer(args, layerIndex: $0) }
+         _hyperConnectionMixer.wrappedValue = Qwen4ExpGatedResidual(args, useCombine: false)
+         // Prompt cache files name the indexer key cache.
+         Qwen4ExpIndexerKeyCache.register()
+@@ -2154,6 +2167,49 @@ package final class Qwen4ExpModelInner: Module {
+     }
+ }
+ 
++// MARK: - Pommier stage
++
++extension Qwen4ExpModelInner {
++    /// The checkpoint namespaces of the layers outside this stage, which are never read.
++    package var stageExcludedNamespaces: [String] {
++        (0 ..< configuration.hiddenLayers).filter { !stageRange.contains($0) }
++            .map { "model.layers.\($0)" }
++    }
++
++    /// The name of a checkpoint tensor or layer in this stage, or `nil` outside it.
++    fileprivate func stageName(_ name: String) -> String? {
++        guard let match = name.prefixMatch(of: /model\.layers\.(\d+)\./), let index = Int(match.1)
++        else { return name }
++        guard stageRange.contains(index) else { return nil }
++        return "model.layers.\(index - stageRange.lowerBound)." + name[match.range.upperBound...]
++    }
++
++    /// Run this stage's layers. Without `streams`, the stage is the first: it embeds `ids`, or
++    /// takes `embeddings` when they hold image features. `positions` are the (t, h, w) positions
++    /// `[B, L, 3]` of a prompt with an image, as in `forward`.
++    /// Returns the hyper-connection streams `[B, L, hc * hidden]` the next stage reads.
++    package func stageForward(
++        _ ids: MLXArray, streams: MLXArray?, embeddings: MLXArray? = nil,
++        positions: MLXArray? = nil, cache: [KVCache]?
++    ) -> MLXArray {
++        var h = streams ?? tiled(embeddings ?? embedTokens(ids), repetitions: [1, 1, hc])
++        let attentionCache = (cache?[firstAttention] as? CacheList)?[0]
++        let mask = createAttentionMask(h: h, cache: attentionCache)
++        let convMask = (cache?[firstLinear] as? ArraysCache)?.makeMask(N: h.dim(1))
++        let rotary = rotary(positions: positions, batch: h.dim(0), length: h.dim(1), cache: cache)
++        for (i, layer) in layers.enumerated() {
++            h = layer(
++                h, mask: mask, convMask: convMask, cache: cache?[i], ids: ids, rotary: rotary)
++        }
++        return h
++    }
++
++    /// The mixed hidden states of the last stage's streams.
++    package func stageMix(_ streams: MLXArray) -> MLXArray {
++        hyperConnectionMixer(streams).mixed
++    }
++}
++
+ // MARK: - Checkpoint
+ 
+ extension Qwen4ExpModelInner {
+@@ -2182,6 +2238,9 @@ extension Qwen4ExpModelInner {
+         }
+ 
+         var checkpoint = try checkpoint.mapNames { Self.checkpointName($0, vision: vision) }
++        if stageRange != 0 ..< configuration.hiddenLayers {
++            checkpoint = try checkpoint.mapNames { stageName($0) }
++        }
+         var weights = try qwen4ExpSwitchExperts(
+             qwen4ExpDecodingFP8(
+                 filterLMHeadWeights(
+diff --git a/Libraries/MLXVLM/Models/Qwen4MoE.swift b/Libraries/MLXVLM/Models/Qwen4MoE.swift
+index 24745dc..6ca1aaa 100644
+--- a/Libraries/MLXVLM/Models/Qwen4MoE.swift
++++ b/Libraries/MLXVLM/Models/Qwen4MoE.swift
+@@ -289,7 +289,7 @@ public final class Qwen4MoE: Module, VLMModel, KVCacheDimensionProvider,
+     }
+ 
+     public var excludedCheckpointNamespaces: [String] {
+-        ["mtp", "model.mtp", "language_model.mtp"]
++        ["mtp", "model.mtp", "language_model.mtp"] + model.stageExcludedNamespaces
+     }
+ 
+     public func prepareCheckpoint(_ checkpoint: ModelCheckpoint) throws -> ModelCheckpoint {
+@@ -311,6 +311,50 @@ public final class Qwen4MoE: Module, VLMModel, KVCacheDimensionProvider,
+     }
+ }
+ 
++// MARK: - Pommier stage
++
++extension Qwen4MoE {
++    /// The token embeddings `[B, L, hidden]` of `ids`.
++    public func stageEmbeddings(ids: MLXArray) -> MLXArray {
++        model.embedTokens(ids)
++    }
++
++    /// The vision tower's features `[tokens, hidden]` of preprocessed images, one row per
++    /// image placeholder, in order.
++    public func stageImageFeatures(pixels: MLXArray, frames: [THW]) throws -> MLXArray {
++        let vision = try vision()
++        return vision(pixels.asType(vision.patchEmbed.proj.weight.dtype), gridTHW: frames).0
++    }
++
++    /// The (t, h, w) positions `[1, L, 3]` of a whole prompt `ids` `[1, L]` holding the
++    /// placeholders of images `frames`, as ``prepare(_:cache:state:prefill:)`` computes them.
++    public func stagePositions(ids: MLXArray, imageFrames: [THW]) -> MLXArray {
++        Qwen3VLLanguage.getRopeIndex(
++            inputIds: ids, imageGridTHW: imageFrames, videoGridTHW: nil,
++            spatialMergeSize: config.vision.spatialMergeSize, imageTokenId: config.imageTokenId,
++            videoTokenId: config.videoTokenId, visionStartTokenId: config.visionStartTokenId
++        ).0.transposed(1, 2, 0)
++    }
++
++    /// Run this stage's layers; see `Qwen4ExpModelInner.stageForward`.
++    public func stageForward(
++        ids: MLXArray, streams: MLXArray?, embeddings: MLXArray? = nil,
++        positions: MLXArray? = nil, cache: [KVCache]?
++    ) -> MLXArray {
++        model.stageForward(
++            ids, streams: streams, embeddings: embeddings, positions: positions, cache: cache)
++    }
++
++    /// The logits `[B, 1, vocab]` after the last row of the last stage's streams, computed as
++    /// ``prepare(_:cache:state:prefill:)`` does (every row mixed, the same projection rows).
++    public func stageLogits(streams: MLXArray) -> MLXArray {
++        let hidden = model.stageMix(streams)
++        let projection: Module = lmHead ?? model.embedTokens
++        return logits(quantizedVocabularyProjectionInput(hidden, projection: projection))[
++            0..., (-1)..., 0...]
++    }
++}
++
+ // MARK: - MTP
+ 
+ /// One verify step rewinds by its rejected draft: the recurrent caches keep a checkpoint.

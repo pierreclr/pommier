@@ -1,0 +1,54 @@
+# Roadmap
+
+Pommier v0.1 is a proof of concept: it serves one model across a few Apple devices on a port, and stops there. Everything below is open for anyone to pick up. Items are grouped by theme, not ordered by priority.
+
+## Memory and device sharing
+
+- **Lending profiles.** v0.1 has one setting per device: how much memory it lends. Add presets that match how a device is used: dedicated (lend almost everything), shared (stay comfortable for daily use), occasional (lend a little).
+- **Hand layers over under load.** When a machine's owner needs memory, it passes some of its layers to the rest of the orchard instead of dropping out, and takes them back when idle.
+- **Fleet mode.** Many machines on an office network: admission by policy rather than device by device, several orchards serving several models, usage and energy figures per machine.
+- **Adaptive lending.** Watch memory pressure and give memory back to the device's owner when they need it, then re-plan the placement; take it again when the device is idle.
+- **Unload after inactivity.** Release the weights after a configurable idle time and reload on the next request, so an orchard does not hold memory all day.
+- **Schedules.** Lend more at night or while charging; lend nothing on battery.
+- **Read long prompts in chunks** so a device close to its limit does not run out of working memory on a large context.
+
+## Trust and network
+
+- **Keep the GPU at speed between tokens.** In the three-device orchard the M5 took 2.1 ms per layer against 1.0 ms in a cabled pair running at 19.5 tokens/s. The likely cause, not verified yet: the GPU slows down while a device waits for the token to come back. If so, every millisecond saved on the network is also saved on compute, and a light keep-warm load during the wait may pay for itself.
+- **Return the token through the chain when the origin's Wi-Fi is the noisy one.** The last stage answers the origin directly; when the origin is cabled to its neighbour and its own Wi-Fi has latency spikes, going back through the cable may be faster.
+- **Quiet the system's own peer-to-peer Wi-Fi.** With Pommier closed, one of the test Macs still showed 70 to 110 ms spikes to the access point (AirDrop, Handoff and similar services use the same radio). Document what the owner can turn off, and measure the gain.
+- **A faster wireless transport.** This is the main lever on speed: the direct wireless hop costs 17 to 27 ms per token while a ping on the same link takes 7 ms, so most of the cost is latency spikes. Explore Wi-Fi Aware, datagram transports, traffic classes, keeping the radio on one channel, and per-pair path selection by measured tail latency.
+- **Send less per token.** The state crossing each hop is 16 KB per token, uncompressed. Compressing it would cut both the per-token cost and the transfer of long prompts, and make slower links usable.
+- **Authenticated, encrypted links** built on the system's frameworks (system TLS, Keychain, Secure Enclave keys). v0.1 asks for manual approval of each device but sends data in plaintext and does not prove a device's identity.
+- **Automatic pairing of one person's devices** through iCloud Keychain, keeping "knock at the door" for other people's devices.
+- **Benchmark the links**: home Wi-Fi, direct peer-to-peer Wi-Fi, USB-C, Thunderbolt. Find out whether keeping the radio awake brings Wi-Fi from about 18 ms per round trip to the 5 ms it achieves at best.
+- **Spare devices and redundancy.** Show a device that is in the orchard but not needed ("left out: adding it would slow generation from 20 to 14 tokens/s and free 4 GB on the Mac"), and let it keep a slice ready so it can take over when another device leaves.
+- **Re-plan live** when a device leaves or joins, without restarting the conversation.
+- **Background GPU on iPad** with the continued-processing entitlement, so the app need not stay on screen.
+
+## Models
+
+- **More model families.** Slicing is written per architecture; only Qwen 4 mixture-of-experts is supported today. Dense models, other mixture-of-experts families, coding and agent-oriented models.
+- **Pick a model for your orchard.** Rank the compatible models by what this set of devices can do with them: estimated tokens per second for the memory each device lends. Filters: "at least N tokens per second", "at most X % of every device", "fits the sliders as they are".
+- **Beyond language models**: speech, vision, embeddings, image generation, wherever a layer-wise split makes sense.
+- **Sampling settings** (temperature, top-p), reasoning mode, tool calls, concurrent requests and batching.
+- **Upstream the slicing hooks** to `mlx-swift-lm` so the patch in `Engine/patches/` is no longer needed.
+
+## Speed
+
+- **Compute ahead**: let a device start the next token's work while the others finish the current one.
+- **Compiled decoding path** and less copying between MLX and the network.
+- **Placement by measurement**: time each device per layer at first run rather than estimating from the chip's memory bandwidth.
+
+## Measurements wanted
+
+We only own a MacBook Air M5 (16 GB), a MacBook Air M3 (24 GB) and an iPad Air M4 (12 GB). Numbers from other hardware are the most useful contribution:
+
+- Time per layer on M1, M2, M4 Pro/Max, M5 Pro/Max/Ultra, M6, and on iPad Pro.
+- How much memory an app can really use on each iPad before the system stops it.
+- Orchards of four devices or more, and mixed cable and Wi-Fi chains.
+
+## Distribution
+
+- Signed and notarized Mac builds; TestFlight for iPad.
+- A command-line node for headless Macs.

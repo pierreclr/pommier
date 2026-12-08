@@ -1,0 +1,149 @@
+// The app's state, shared by the Mac and iPad apps: configuration from launch settings, the
+// live orchard controller and the store the interface observes. Development tools (driving
+// the orchard from a text file, offscreen snapshots) are off unless a launch setting asks.
+import Foundation
+import ModelStore
+import PommierCore
+import PommierOrchard
+import PommierOrchardLive
+import PommierRuntime
+import PommierUI
+
+@MainActor
+final class PommierAppModel {
+    let configuration: OrchardConfiguration
+    let log: OrchardLog
+    let controller: LiveOrchardController
+    let store: OrchardStore
+    private var started = false
+    private var devTools: DevTools?
+
+    init() {
+        let configuration = OrchardConfiguration.fromLaunchSettings(
+            defaultName: DeviceIdentity.defaultName, kind: DeviceIdentity.kind,
+            idPrefix: DeviceIdentity.kind == .iPad ? "ipad" : "mac")
+        self.configuration = configuration
+        log = OrchardLog(directory: configuration.dataDirectory)
+        controller = LiveOrchard.makeController(configuration: configuration, log: log)
+        store = OrchardStore(controller: controller)
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        log.write("Pommier \(ControlProtocol.appVersion): data in \(configuration.dataDirectory.path)")
+        Task {
+            do {
+                try await controller.start()
+            } catch {
+                log.write("error: the orchard could not start: \(error)")
+            }
+        }
+        if OrchardConfiguration.setting("POMMIER_DEV_INTENTS") != nil {
+            let tools = DevTools(model: self)
+            devTools = tools
+            tools.start()
+        }
+    }
+
+    func shutdown() async {
+        await controller.shutdown()
+    }
+}
+
+/// DEVELOPMENT ONLY (`-POMMIER_DEV_INTENTS 1`): reads `dev-intent.txt` in the data directory,
+/// one intent per line, and writes `dev-state.json` (snapshot and plan) every second. Used
+/// to drive several instances on one Mac without touching their windows.
+///
+///     knock <device-id> | accept <device-id> | decline <device-id> | remove <device-id>
+///     lend <GB> | install | start | stop | delete | snapshot <file.png> [dark] [width] | quit
+@MainActor
+final class DevTools {
+    weak var model: PommierAppModel?
+    private var timer: Timer?
+    private let intents: URL
+    private let state: URL
+
+    init(model: PommierAppModel) {
+        self.model = model
+        intents = model.configuration.dataDirectory.appendingPathComponent("dev-intent.txt")
+        state = model.configuration.dataDirectory.appendingPathComponent("dev-state.json")
+    }
+
+    func start() {
+        model?.log.write("DEV: reading intents from \(intents.path)")
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+    }
+
+    private func poll() {
+        guard let model else { return }
+        if let text = try? String(contentsOf: intents, encoding: .utf8), !text.isEmpty {
+            try? Data().write(to: intents)
+            for line in text.split(separator: "\n") {
+                perform(line.split(separator: " ").map(String.init), model: model)
+            }
+        }
+        writeState(model)
+    }
+
+    private func perform(_ words: [String], model: PommierAppModel) {
+        guard let verb = words.first else { return }
+        let argument = words.dropFirst().first
+        let repo = SupportedModels.defaultModel.repo
+        let controller = model.controller
+        model.log.write("DEV intent: " + words.joined(separator: " "))
+        switch verb {
+        case "knock": if let argument { model.store.perform(.knock(DeviceID(argument))) }
+        case "accept": if let argument { controller.accept(DeviceID(argument)) }
+        case "decline": if let argument { controller.decline(DeviceID(argument)) }
+        case "remove": if let argument { controller.remove(DeviceID(argument)) }
+        case "lend": if let gb = argument.flatMap(Double.init) { controller.setLentMemory(UInt64(gb * 1e9)) }
+        case "install": controller.install(model: repo)
+        case "start": controller.start(model: repo)
+        case "stop": controller.stop()
+        case "delete": controller.delete(model: repo)
+        case "snapshot":
+            #if os(macOS)
+                if let argument {
+                    let width = words.dropFirst(2).compactMap(Double.init).first ?? 1280
+                    LiveSnapshot.render(
+                        store: model.store, to: URL(fileURLWithPath: argument), dark: words.contains("dark"),
+                        width: width, log: model.log)
+                }
+            #endif
+        case "quit":
+            Task {
+                await model.shutdown()
+                exit(0)
+            }
+        default: model.log.write("DEV: unknown intent \(verb)")
+        }
+    }
+
+    private func writeState(_ model: PommierAppModel) {
+        struct State: Encodable {
+            var snapshot: OrchardSnapshot
+            var plan: OrchardPlan?
+            var residentBytes: UInt64
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let value = State(snapshot: model.controller.snapshot, plan: model.controller.currentPlan, residentBytes: Self.residentBytes())
+        if let data = try? encoder.encode(value) { try? data.write(to: state, options: .atomic) }
+    }
+
+    /// Physical footprint of this process (what Activity Monitor calls Memory).
+    static func residentBytes() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+}
