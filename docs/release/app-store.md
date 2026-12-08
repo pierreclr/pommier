@@ -19,8 +19,8 @@ The disk image for direct download stays unsandboxed (`scripts/make-dmg.sh`). Th
 
 These steps change the Apple developer account, so they are done by its owner, or with their explicit agreement.
 
-1. **Register two App IDs**: one for the Mac app, one for the iPad app (defaults `app.pommier.mac` and `app.pommier.node`; use identifiers you own). On the iPad one, enable *Increased Memory Limit* and *Extended Virtual Addressing*.
-2. **Create two app records in App Store Connect** (macOS and iOS; iPad only), primary language French, category Developer Tools (Utilities as second).
+1. **Register one App ID** for both apps (default `app.pommier`; use an identifier you own), with *Increased Memory Limit* and *Extended Virtual Addressing* enabled. One identifier makes the store list the Mac and iPad apps as a single app.
+2. **Create one app record in App Store Connect** with the iOS and macOS platforms, category Developer Tools (Utilities as second).
 3. **Run the archive script**:
    ```sh
    POMMIER_TEAM_ID=<team id> scripts/archive-app-store.sh

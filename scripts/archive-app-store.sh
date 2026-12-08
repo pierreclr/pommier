@@ -3,15 +3,15 @@
 # It builds and exports; it uploads nothing. Upload the results with Transporter or Xcode.
 #
 # Needs, in the Apple developer account of the team given below:
-#   - the bundle identifiers passed here, registered as App IDs;
-#   - on the iPad App ID, the capabilities "Increased Memory Limit" and
+#   - the bundle identifier passed here, registered as an App ID;
+#   - on that App ID, the capabilities "Increased Memory Limit" and
 #     "Extended Virtual Addressing";
 #   - distribution certificates (Xcode creates them with -allowProvisioningUpdates).
 #
 # Environment:
 #   POMMIER_TEAM_ID        Apple developer team id (required; never commit it)
-#   POMMIER_MAC_BUNDLE_ID  default app.pommier.mac
-#   POMMIER_IPAD_BUNDLE_ID default app.pommier.node
+#   POMMIER_BUNDLE_ID      default app.pommier: one identifier for both apps, so the store
+#                          lists them as one app (the disk image build keeps its own)
 #   POMMIER_DERIVED_DATA   xcodebuild derived data (default build/DerivedData)
 #   POMMIER_ONLY           "mac" or "ipad" to archive one of the two
 #
@@ -20,8 +20,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${POMMIER_TEAM_ID:?set POMMIER_TEAM_ID to your Apple developer team id}"
-MAC_ID="${POMMIER_MAC_BUNDLE_ID:-app.pommier.mac}"
-IPAD_ID="${POMMIER_IPAD_BUNDLE_ID:-app.pommier.node}"
+MAC_ID="${POMMIER_BUNDLE_ID:-app.pommier}"
+IPAD_ID="$MAC_ID"
 DERIVED="${POMMIER_DERIVED_DATA:-$ROOT/build/DerivedData}"
 OUT="$ROOT/build/app-store"
 ONLY="${POMMIER_ONLY:-}"
