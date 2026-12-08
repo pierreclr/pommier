@@ -129,7 +129,7 @@ Slicing is specific to a model architecture, so models are added one family at a
 | `UI/` | SwiftUI interface for Mac and iPad | Works |
 | `App/` | The Mac app, the iPad app and a command-line tool | Works |
 | `Design/` | Icon and visual language | Icon done |
-| `scripts/` | Builds the Mac disk image | |
+| `scripts/` | Builds the Mac disk image; chat page to try an orchard (`scripts/chat/`) | |
 | `docs/` | Reference documentation, diagrams, and dated studies in `docs/research/`. Start at [`docs/README.md`](docs/README.md) | |
 
 ## Known limits
@@ -163,6 +163,12 @@ cd .. && scripts/make-dmg.sh     # produces build/Pommier-0.1.dmg, ad hoc signed
 The iPad app builds from `App/Pommier.xcodeproj` (target `PommierNode`) with your own signing team.
 
 **Trying it.** Open the app on two devices on the same network, or joined by a USB-C cable. On one, click "Knock" next to the other; accept on the other. Then "Install" and "Start": each device downloads its part of the model from Hugging Face, and the app shows the address of the local API. No compiled build is distributed yet; the App Store release is being prepared (`docs/release/app-store.md`).
+
+**Chat with the orchard.** Once the orchard is serving, a small chat page lets you try it and shows, under each answer, the time to the first token and the speed:
+
+```sh
+python3 scripts/chat/server.py   # opens http://127.0.0.1:11480/
+```
 
 ## Contributing
 
