@@ -167,14 +167,14 @@ $('form').onsubmit = async e => {
   stats.textContent = 'waiting for the first token…'; scroll();
 
   const started = performance.now();
-  let first = 0, firstAnswer = 0, chunks = 0, content = '', reasoning = '', usage = null, stopped = false;
+  let first = 0, firstAnswer = 0, chunks = 0, content = '', reasoning = '', usage = null, stopped = false, finish = '';
   const seconds = (a, b) => ((b - a) / 1000).toFixed(1);
   const timer = setInterval(() => { if (!first) stats.textContent = 'waiting for the first token… ' + seconds(started, performance.now()) + ' s'; }, 200);
   abort = new AbortController();
   try {
     const response = await fetch('/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
-      body: JSON.stringify({ model, messages, stream: true, max_tokens: 2048, reasoning_effort: effort.value,
+      body: JSON.stringify({ model, messages, stream: true, max_tokens: 8192, reasoning_effort: effort.value,
                              stream_options: { include_usage: true } })
     });
     if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + await response.text());
@@ -192,6 +192,7 @@ $('form').onsubmit = async e => {
         if (payload === '[DONE]') continue;
         let event; try { event = JSON.parse(payload); } catch { continue; }
         if (event.usage) usage = event.usage;
+        if (event.choices && event.choices[0] && event.choices[0].finish_reason) finish = event.choices[0].finish_reason;
         const delta = event.choices && event.choices[0] && event.choices[0].delta;
         if (!delta) continue;
         const think = delta.reasoning_content || delta.reasoning;
@@ -210,7 +211,7 @@ $('form').onsubmit = async e => {
   clearInterval(timer); abort = null;
   if (content !== null) {
     const end = performance.now(), count = (usage && usage.completion_tokens) || chunks, elapsed = (end - (first || end)) / 1000;
-    stats.textContent = (stopped ? 'stopped · ' : '') + 'first token: ' + seconds(started, first || end) + ' s'
+    stats.textContent = (stopped ? 'stopped · ' : '') + (finish === 'length' ? 'CUT: length limit reached · ' : '') + 'first token: ' + seconds(started, first || end) + ' s'
       + (reasoning && firstAnswer ? ' · answer after ' + seconds(started, firstAnswer) + ' s' : '')
       + ' · ' + count + ' tokens in ' + elapsed.toFixed(1) + ' s · ' + (elapsed > 0 ? (count / elapsed).toFixed(1) : '–') + ' tokens/s'
       + ' · total ' + seconds(started, end) + ' s' + (usage && usage.prompt_tokens ? ' · prompt ' + usage.prompt_tokens + ' tokens' : '')
