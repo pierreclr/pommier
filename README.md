@@ -49,7 +49,7 @@ C'est pourquoi la v0.1 est volontairement étroite : un modèle, trois types de 
 - **Chaque appareil ne télécharge que sa tranche**, directement depuis Hugging Face. Un iPad qui héberge 17 couches sur 40 récupère 8,7 Go, pas 31 Go.
 - **Décide qui héberge quoi.** Le placement suit la mémoire prêtée par chaque appareil et le débit mémoire de sa puce : les puces rapides reçoivent plus de couches.
 - **Sert une API locale au format d'OpenAI**, à laquelle brancher n'importe quel outil qui parle ce format.
-- **Rien d'autre.** Pommier héberge l'inférence. Ce n'est ni une app de conversation, ni un cadre d'agents.
+- **Rien d'autre.** Pommier héberge l'inférence. Ce n'est ni une app de conversation, ni un harness d'agents.
 
 ## À quoi s'attendre
 
@@ -115,7 +115,7 @@ Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque 
 
 **Un seul modèle, exprès.** La v0.1 ne prend en charge que ce modèle, pour n'avoir qu'une chose à maintenir en état de marche. Si l'approche tient pour lui, elle peut tenir pour d'autres. La lecture d'images fonctionne : l'appareil en tête de chaîne encode l'image (0,9 Go de mémoire en plus chez lui, environ 1 Go de plus pendant l'encodage) et le reste de la chaîne ne change pas. Une image de 640×480 coûte 300 jetons de question, une capture d'écran en Full HD environ 1 200. Sur un Mac de 16 Go qui héberge 23 couches, c'est à la limite : une image de 300 jetons est passée, une de 1 000 a manqué de mémoire ; donnez moins de couches à cet appareil quand vous utilisez des images.
 
-Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une à une. Les modèles à mélange d'experts dont les tables restent sur disque s'y prêtent le mieux, car peu de mémoire est sollicitée par jeton.
+Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une à une. Les modèles MoE (mixture of experts) dont les tables restent sur disque s'y prêtent le mieux, car peu de mémoire est sollicitée par jeton.
 
 ## Organisation du dépôt
 
