@@ -1,6 +1,6 @@
 # Releasing on the App Store (Mac and iPad)
 
-State on 2026-12-09: version 0.1 is in App Store Connect for both platforms and has been submitted for review. 
+State on 2026-12-09: version 0.1 (build 3, with sampling and the share-your-measurements section) is in App Store Connect for both platforms and has been submitted for review; release is manual. 
 
 ## What is ready in the repository
 

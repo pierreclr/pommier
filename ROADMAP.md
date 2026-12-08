@@ -62,3 +62,4 @@ We only own a MacBook Air M5 (16 GB), a MacBook Air M3 (24 GB) and an iPad Air M
 - **The speed estimate is optimistic** on a three-device orchard: 13.2 tokens/s announced, 10 to 11 measured.
 - **A cabled hop can still go over Wi-Fi.** With two iPads plugged into one Mac, the control link to the second iPad used the cable (0.9 ms) while the pipeline hop from that iPad back to the Mac used Wi-Fi (7.4 ms).
 - **The speed estimate ignores memory pressure.** A Mac lending 11 of its 16 GB was announced at 17 tokens/s with two iPads and measured at 7.0 to 7.7.
+- **The Mac icon sits inside a second rounded square in the Dock.** The Mac app ships the same artwork as the iPad app, a white rounded tile, and macOS draws it on its own grey plate. The Mac needs its own icon, drawn edge to edge the way macOS expects (the iPad one is fine).
