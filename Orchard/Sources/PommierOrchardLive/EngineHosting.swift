@@ -240,7 +240,20 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
 /// slightly (it is always its own token) and nothing else.
 final class OrchardTokenizer: Tokenizing, @unchecked Sendable {
     let base: TextTokenizer
-    init(_ base: TextTokenizer) { self.base = base }
+    /// The reasoning markers that are single added tokens in this vocabulary, by id. Decoding
+    /// skips special tokens, and these are among them: they are written back as text, because
+    /// the API finds the end of the reasoning by its marker.
+    let markers: [Int: String]
+
+    init(_ base: TextTokenizer) {
+        self.base = base
+        var markers: [Int: String] = [:]
+        for marker in ["<think>", "</think>"] {
+            let ids = base.base.encode(text: marker, addSpecialTokens: false)
+            if ids.count == 1 { markers[ids[0]] = marker }
+        }
+        self.markers = markers
+    }
 
     func encode(_ text: String, allowSpecialTokens: Bool) throws -> [Int] {
         if allowSpecialTokens { return base.base.encode(text: text, addSpecialTokens: false) }
@@ -268,7 +281,19 @@ final class OrchardTokenizer: Tokenizing, @unchecked Sendable {
     }
 
     func decode(_ ids: [Int]) throws -> String {
-        base.base.decode(tokenIds: ids, skipSpecialTokens: true)
+        var text = ""
+        var run: [Int] = []
+        for id in ids {
+            if let marker = markers[id] {
+                if !run.isEmpty { text += base.base.decode(tokenIds: run, skipSpecialTokens: true) }
+                run = []
+                text += marker
+            } else {
+                run.append(id)
+            }
+        }
+        if !run.isEmpty { text += base.base.decode(tokenIds: run, skipSpecialTokens: true) }
+        return text
     }
 
     var stopTokenIDs: Set<Int> { Set(base.stopTokenIDs.map(Int.init)) }
