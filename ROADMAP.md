@@ -52,3 +52,9 @@ We only own a MacBook Air M5 (16 GB), a MacBook Air M3 (24 GB) and an iPad Air M
 
 - Signed and notarized Mac builds; TestFlight for iPad.
 - A command-line node for headless Macs.
+
+## Known defects
+
+- **Quitting while a slice is loading crashes the app.** Seen once on a Mac: the app was asked to quit 1.4 s after it started loading its layers, and it crashed in the weight loader (a segmentation fault in MLX's evaluation, while the shutdown was unloading the stage). No data is lost, the next launch is normal, but the system shows a crash report. The shutdown should wait for the load to end, or leave without unloading.
+- **A device's identity is not checked.** Two copies of the app run one after the other on the same Mac, with different identities, answer on the same address; the other devices then took the second for the first and dropped it from the orchard. Goes away with authenticated links.
+- **The speed estimate is optimistic** on a three-device orchard: 13.2 tokens/s announced, 10 to 11 measured.
