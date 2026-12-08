@@ -19,6 +19,8 @@ Pommier v0.1 is a proof of concept: it serves one model across a few Apple devic
 - **Quiet the system's own peer-to-peer Wi-Fi.** With Pommier closed, one of the test Macs still showed 70 to 110 ms spikes to the access point (AirDrop, Handoff and similar services use the same radio). Document what the owner can turn off, and measure the gain.
 - **A faster wireless transport.** This is the main lever on speed: the direct wireless hop costs 17 to 27 ms per token while a ping on the same link takes 7 ms, so most of the cost is latency spikes. Explore Wi-Fi Aware, datagram transports, traffic classes, keeping the radio on one channel, and per-pair path selection by measured tail latency.
 - **Send less per token.** The state crossing each hop is 16 KB per token, uncompressed. Compressing it would cut both the per-token cost and the transfer of long prompts, and make slower links usable.
+- **Relay through a cabled neighbour.** An iPad has one port, so two iPads plugged into the same Mac are not cabled to each other, and a hop between them falls back to Wi-Fi. Let a Mac pass the state on between two devices it is cabled to, and let the placement order the devices by the real cost of each hop. With that, a star of cables around one or two Macs is enough: nobody needs a full mesh.
+- **Suggest the cabling.** The app knows each device's ports and the measured cost of each link. Have it say which cables to plug where to get the fastest orchard from the devices present ("plug the second iPad into the other Mac"), and what a cable is limiting (a charging cable negotiates 480 Mb/s where the devices could do 10 Gb/s).
 - **Authenticated, encrypted links** built on the system's frameworks (system TLS, Keychain, Secure Enclave keys). v0.1 asks for manual approval of each device but sends data in plaintext and does not prove a device's identity.
 - **Automatic pairing of one person's devices** through iCloud Keychain, keeping "knock at the door" for other people's devices.
 - **Benchmark the links**: home Wi-Fi, direct peer-to-peer Wi-Fi, USB-C, Thunderbolt. Find out whether keeping the radio awake brings Wi-Fi from about 18 ms per round trip to the 5 ms it achieves at best.
@@ -31,7 +33,7 @@ Pommier v0.1 is a proof of concept: it serves one model across a few Apple devic
 - **More model families.** Slicing is written per architecture; only Qwen 4 mixture-of-experts is supported today. Dense models, other mixture-of-experts families, coding and agent-oriented models.
 - **Pick a model for your orchard.** Rank the compatible models by what this set of devices can do with them: estimated tokens per second for the memory each device lends. Filters: "at least N tokens per second", "at most X % of every device", "fits the sliders as they are".
 - **Beyond language models**: speech, vision, embeddings, image generation, wherever a layer-wise split makes sense.
-- **Sampling settings** (temperature, top-p), reasoning mode, tool calls, concurrent requests and batching.
+- **Tool calls, concurrent requests and batching.** Sampling settings and the reasoning mode are in.
 - **Upstream the slicing hooks** to `mlx-swift-lm` so the patch in `Engine/patches/` is no longer needed.
 
 ## Speed
