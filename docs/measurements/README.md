@@ -16,8 +16,8 @@ At the bottom of the app's page, **Share your measurements** shows a report of t
     <!-- pommier-measurement: 1 -->
     - Pommier: 0.2 (3)
     - Model: mlx-community/Qwen4-35B-A3B-4bit, 4-bit, 40 layers
-    - Generation: 11.2 tokens/s
-    - Prompt reading: 180.0 tokens/s
+    - Generation: 11.2 tk/s
+    - Prompt reading: 180.0 tk/s
     - Network per token: 10.0 ms median, 74.0 ms at the 95th percentile (512 samples)
 
     | # | Device | Chip | Memory | System | Layers | Time per token | Link to the reporting device | Round trip |

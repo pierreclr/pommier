@@ -15,7 +15,7 @@
 "%@ GB" = "%@ Go";
 "%@ MB" = "%@ Mo";
 "%@ KB" = "%@ ko";
-"%@ tokens/s" = "%@ tokens/s";
+"%@ tokens/s" = "%@ tk/s";
 "%@ ms" = "%@ ms";
 "Layer %@" = "Couche %@";
 "Layers %@ to %@" = "Couches %@ à %@";

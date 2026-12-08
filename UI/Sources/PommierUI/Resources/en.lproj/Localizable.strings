@@ -15,7 +15,7 @@
 "%@ GB" = "%@ GB";
 "%@ MB" = "%@ MB";
 "%@ KB" = "%@ KB";
-"%@ tokens/s" = "%@ tokens/s";
+"%@ tokens/s" = "%@ tk/s";
 "%@ ms" = "%@ ms";
 "Layer %@" = "Layer %@";
 "Layers %@ to %@" = "Layers %@ to %@";

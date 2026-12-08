@@ -53,26 +53,26 @@ C'est pourquoi la v0.1 est volontairement étroite : un modèle, trois types de 
 
 ## À quoi s'attendre
 
-Mesures sur de vrais appareils avec Qwen 4 35B-A3B, 4 bits, 40 couches. Vitesse de génération à chaud ; la lecture de la question est bien plus rapide (environ 167 tokens/s sur la paire Mac et iPad).
+Mesures sur de vrais appareils avec Qwen 4 35B-A3B, 4 bits, 40 couches. Vitesse de génération à chaud ; la lecture de la question est bien plus rapide (environ 167 tk/s sur la paire Mac et iPad).
 
 | Parc | Liaison | Vitesse | Temps par token |
 |---|---|---|---|
-| MacBook Air M5 16 Go (23 couches) + iPad Air M4 12 Go (17 couches) | Câble USB-C | 19 à 30 tokens/s | Mac 22 à 25 ms, iPad 22 à 26 ms, réseau 1,1 ms |
-| Les mêmes Mac et iPad | Liaison directe sans fil, sans câble (celle d'AirDrop) | 13,5 à 15,2 tokens/s | Mac 21 à 24 ms, iPad 22 à 23 ms, réseau 23 à 27 ms |
-| MacBook Air M5 16 Go (23 couches) + MacBook Air M3 24 Go (17 couches) | Wi-Fi | 14,5 à 14,8 tokens/s | M5 24 à 26 ms, M3 26 à 27 ms, réseau 17 ms |
-| MacBook Air M5 16 Go (12 couches) + iPad Air M4 12 Go (11 couches) + MacBook Air M3 24 Go (17 couches) | Câble USB-C, puis Wi-Fi | 13,3 à 13,6 tokens/s | M5 15 ms, iPad 14 ms, M3 26 ms, câble 1,1 ms, Wi-Fi 18 à 19 ms |
+| MacBook Air M5 16 Go (23 couches) + iPad Air M4 12 Go (17 couches) | Câble USB-C | 19 à 30 tk/s | Mac 22 à 25 ms, iPad 22 à 26 ms, réseau 1,1 ms |
+| Les mêmes Mac et iPad | Liaison directe sans fil, sans câble (celle d'AirDrop) | 13,5 à 15,2 tk/s | Mac 21 à 24 ms, iPad 22 à 23 ms, réseau 23 à 27 ms |
+| MacBook Air M5 16 Go (23 couches) + MacBook Air M3 24 Go (17 couches) | Wi-Fi | 14,5 à 14,8 tk/s | M5 24 à 26 ms, M3 26 à 27 ms, réseau 17 ms |
+| MacBook Air M5 16 Go (12 couches) + iPad Air M4 12 Go (11 couches) + MacBook Air M3 24 Go (17 couches) | Câble USB-C, puis Wi-Fi | 13,3 à 13,6 tk/s | M5 15 ms, iPad 14 ms, M3 26 ms, câble 1,1 ms, Wi-Fi 18 à 19 ms |
 
 Les lignes ci-dessus ont été mesurées avec le moteur seul. Par l'app, de la découverte jusqu'à l'API locale, sur les trois mêmes appareils ne prêtant qu'une partie de leur mémoire (7 Go, 8,8 Go et 8 Go) :
 
 | Verger (app, de bout en bout) | Liaison | Vitesse | Temps par token |
 |---|---|---|---|
-| MacBook Air M5 (20 couches) + MacBook Air M3 (20 couches) | Wi-Fi | 13,8 tokens/s | non détaillé |
-| MacBook Air M5 (13 couches) + iPad Air M4 (17 couches) + MacBook Air M3 (10 couches) | Câble USB-C, puis Wi-Fi | 10,7 à 11,6 tokens/s | M5 26 ms, iPad 24 ms, M3 22 ms, réseau 10 ms en médiane, 74 ms au 95e centile |
-| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 tokens/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
+| MacBook Air M5 (20 couches) + MacBook Air M3 (20 couches) | Wi-Fi | 13,8 tk/s | non détaillé |
+| MacBook Air M5 (13 couches) + iPad Air M4 (17 couches) + MacBook Air M3 (10 couches) | Câble USB-C, puis Wi-Fi | 10,7 à 11,6 tk/s | M5 26 ms, iPad 24 ms, M3 22 ms, réseau 10 ms en médiane, 74 ms au 95e centile |
+| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
 
 Dans ce dernier verger, une capture d'écran de 1280 × 800 (1 036 tokens de contexte) a été lue en 7,3 s et son texte restitué correctement.
 
-Trois leçons de ces essais, toutes dans le code désormais : un appareil qui reçoit plus qu'il ne prête s'effondre (l'iPad mettait 127 ms par token avec 18 couches et 24 ms avec 17, donc le placement compte la mémoire d'exécution d'une part, pas seulement ses poids) ; le lien direct sans fil ne doit pas être mélangé à la borne Wi-Fi (le même trio tournait à 2,1–2,6 tokens/s quand un saut l'empruntait, avec un aller-retour Wi-Fi à 112 ms en moyenne pendant la génération) ; et rechercher ou s'annoncer en Wi-Fi pair-à-pair perturbe la radio (28 ms d'aller-retour moyen vers la borne avec des pointes à 357 ms, contre 3,4 ms une fois que l'app arrête les deux pendant qu'elle sert).
+Trois leçons de ces essais, toutes dans le code désormais : un appareil qui reçoit plus qu'il ne prête s'effondre (l'iPad mettait 127 ms par token avec 18 couches et 24 ms avec 17, donc le placement compte la mémoire d'exécution d'une part, pas seulement ses poids) ; le lien direct sans fil ne doit pas être mélangé à la borne Wi-Fi (le même trio tournait à 2,1–2,6 tk/s quand un saut l'empruntait, avec un aller-retour Wi-Fi à 112 ms en moyenne pendant la génération) ; et rechercher ou s'annoncer en Wi-Fi pair-à-pair perturbe la radio (28 ms d'aller-retour moyen vers la borne avec des pointes à 357 ms, contre 3,4 ms une fois que l'app arrête les deux pendant qu'elle sert).
 
 Tous les chiffres, appareil par appareil, avec la méthode pour ajouter les vôtres : [`docs/measurements/`](docs/measurements/README.md) (en anglais).
 
@@ -82,7 +82,7 @@ Tous les chiffres, appareil par appareil, avec la méthode pour ajouter les vôt
 
 Mémoire occupée : 11,6 Go sur l'appareil qui héberge les 23 premières couches (plus une table de 11,5 Go qui reste sur le disque), 8,8 Go sur celui qui héberge les 17 dernières. À trois appareils la charge se répartit : 6,3 Go sur le M5 (12 couches), 6,0 Go sur l'iPad (11 couches), 8,8 Go sur le M3. Trois appareils vont ici moins vite que deux, parce que le troisième ajoute une liaison Wi-Fi et la puce la plus lente ; le gain, c'est la mémoire laissée libre sur chaque machine.
 
-**Soyons lucides sur la vitesse.** Une seule machine avec assez de mémoire et une puce plus rapide battra un parc de petites : des bancs indépendants donnent plus de 100 tokens/s à un M5 Max seul sur un modèle de cette taille. Pommier ne rend pas rapide un matériel modeste. Il lui permet de faire tourner un modèle qu'il ne pourrait pas faire tourner du tout.
+**Soyons lucides sur la vitesse.** Une seule machine avec assez de mémoire et une puce plus rapide battra un parc de petites : des bancs indépendants donnent plus de 100 tk/s à un M5 Max seul sur un modèle de cette taille. Pommier ne rend pas rapide un matériel modeste. Il lui permet de faire tourner un modèle qu'il ne pourrait pas faire tourner du tout.
 
 Deux choses fixent la vitesse :
 

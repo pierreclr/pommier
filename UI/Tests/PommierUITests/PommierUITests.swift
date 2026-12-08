@@ -42,7 +42,7 @@ final class FormattingTests: XCTestCase {
         L10n.languageOverride = "fr"
         XCTAssertEqual(Format.memory(23 * GiB / 2), "11,5 Go")
         XCTAssertEqual(Format.disk(20_180_000_000), "20,2 Go")
-        XCTAssertEqual(Format.tokensPerSecond(25.44), "25,4 tokens/s")
+        XCTAssertEqual(Format.tokensPerSecond(25.44), "25,4 tk/s")
         XCTAssertEqual(Format.layers(0..<23), "Couches 0 à 22")
     }
 
@@ -53,7 +53,7 @@ final class FormattingTests: XCTestCase {
     }
 
     func testSpeedsPercentagesAndMilliseconds() {
-        XCTAssertEqual(Format.tokensPerSecond(25.44), "25.4 tokens/s")
+        XCTAssertEqual(Format.tokensPerSecond(25.44), "25.4 tk/s")
         XCTAssertEqual(Format.percent(0.416), "42%")
         XCTAssertEqual(Format.percent(1.7), "100%")
         XCTAssertEqual(Format.milliseconds(4.24), "4.2 ms")
@@ -539,8 +539,8 @@ final class MeasurementReportTests: XCTestCase {
         let report = try XCTUnwrap(MeasurementReport(snapshot: snapshot, appVersion: "0.2 (3)"))
         XCTAssertTrue(report.body.hasPrefix("<!-- pommier-measurement: 1 -->"))
         XCTAssertTrue(report.body.contains("- Pommier: 0.2 (3)"))
-        XCTAssertTrue(report.body.contains("- Generation: 19.4 tokens/s"))
-        XCTAssertTrue(report.body.contains("- Prompt reading: 167.0 tokens/s"))
+        XCTAssertTrue(report.body.contains("- Generation: 19.4 tk/s"))
+        XCTAssertTrue(report.body.contains("- Prompt reading: 167.0 tk/s"))
         XCTAssertTrue(report.body.contains("| macOS 26.2 | 23 | 22.5 ms | this device |  |"))
         XCTAssertTrue(report.body.contains("| iPadOS 26.2 |"))
         XCTAssertTrue(report.body.contains("| 24.0 ms | cable | 1.10 ms |"))

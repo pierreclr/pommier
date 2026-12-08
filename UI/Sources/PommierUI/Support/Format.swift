@@ -41,7 +41,7 @@ public enum Format {
         value.formatted(.number.locale(locale))
     }
 
-    /// Generation speed, one decimal ("24.6 tokens/s").
+    /// Generation speed, one decimal ("24.6 tk/s").
     public static func tokensPerSecond(_ value: Double) -> String {
         trf("%@ tokens/s", number(value, digits: 1))
     }

@@ -233,7 +233,7 @@ $('form').onsubmit = async e => {
         if (think) { reasoning += think; thought.hidden = false; thoughtText.textContent = reasoning; }
         if (delta.content) { if (!firstAnswer) firstAnswer = performance.now(); content += delta.content; answer.innerHTML = markdown(content); }
         const elapsed = (performance.now() - first) / 1000;
-        stats.textContent = 'first token: ' + seconds(started, first) + ' s · ' + chunks + ' tokens · ' + (elapsed > 0.5 ? (chunks / elapsed).toFixed(1) : '…') + ' tokens/s';
+        stats.textContent = 'first token: ' + seconds(started, first) + ' s · ' + chunks + ' tokens · ' + (elapsed > 0.5 ? (chunks / elapsed).toFixed(1) : '…') + ' tk/s';
         scroll();
       }
     }
@@ -246,7 +246,7 @@ $('form').onsubmit = async e => {
     const end = performance.now(), count = (usage && usage.completion_tokens) || chunks, elapsed = (end - (first || end)) / 1000;
     stats.textContent = (stopped ? 'stopped · ' : '') + (finish === 'length' ? 'CUT: length limit reached · ' : '') + 'first token: ' + seconds(started, first || end) + ' s'
       + (reasoning && firstAnswer ? ' · answer after ' + seconds(started, firstAnswer) + ' s' : '')
-      + ' · ' + count + ' tokens in ' + elapsed.toFixed(1) + ' s · ' + (elapsed > 0 ? (count / elapsed).toFixed(1) : '–') + ' tokens/s'
+      + ' · ' + count + ' tokens in ' + elapsed.toFixed(1) + ' s · ' + (elapsed > 0 ? (count / elapsed).toFixed(1) : '–') + ' tk/s'
       + ' · total ' + seconds(started, end) + ' s' + (usage && usage.prompt_tokens ? ' · prompt ' + usage.prompt_tokens + ' tokens' : '')
       + ' · thinking ' + effort.value
       + Object.entries(sampling).map(([name, value]) => ' · ' + name + ' ' + value).join('');

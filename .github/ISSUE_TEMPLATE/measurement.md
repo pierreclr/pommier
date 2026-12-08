@@ -10,8 +10,8 @@ labels: measurement
      By hand: follow docs/measurements/README.md. No device names, identifiers or addresses. -->
 - Pommier: 
 - Model: 
-- Generation:  tokens/s
-- Prompt reading:  tokens/s
+- Generation:  tk/s
+- Prompt reading:  tk/s
 - Network per token:  ms median
 
 | # | Device | Chip | Memory | System | Layers | Time per token | Link to the reporting device | Round trip |

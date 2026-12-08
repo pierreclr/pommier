@@ -53,26 +53,26 @@ That is why v0.1 is deliberately narrow: one model, three kinds of link, known l
 
 ## What to expect
 
-Measured on real devices with Qwen 4 35B-A3B, 4-bit, 40 layers. Generation speed after warm-up; prompt reading is far faster (about 167 tokens/s on the Mac and iPad pair).
+Measured on real devices with Qwen 4 35B-A3B, 4-bit, 40 layers. Generation speed after warm-up; prompt reading is far faster (about 167 tk/s on the Mac and iPad pair).
 
 | Orchard | Link | Speed | Time per token |
 |---|---|---|---|
-| MacBook Air M5 16 GB (23 layers) + iPad Air M4 12 GB (17 layers) | USB-C cable | 19 to 30 tokens/s | Mac 22 to 25 ms, iPad 22 to 26 ms, network 1.1 ms |
-| Same Mac and iPad | Direct wireless link, no cable (the link AirDrop uses) | 13.5 to 15.2 tokens/s | Mac 21 to 24 ms, iPad 22 to 23 ms, network 23 to 27 ms |
-| MacBook Air M5 16 GB (23 layers) + MacBook Air M3 24 GB (17 layers) | Wi-Fi | 14.5 to 14.8 tokens/s | M5 24 to 26 ms, M3 26 to 27 ms, network 17 ms |
-| MacBook Air M5 16 GB (12 layers) + iPad Air M4 12 GB (11 layers) + MacBook Air M3 24 GB (17 layers) | USB-C cable, then Wi-Fi | 13.3 to 13.6 tokens/s | M5 15 ms, iPad 14 ms, M3 26 ms, cable 1.1 ms, Wi-Fi 18 to 19 ms |
+| MacBook Air M5 16 GB (23 layers) + iPad Air M4 12 GB (17 layers) | USB-C cable | 19 to 30 tk/s | Mac 22 to 25 ms, iPad 22 to 26 ms, network 1.1 ms |
+| Same Mac and iPad | Direct wireless link, no cable (the link AirDrop uses) | 13.5 to 15.2 tk/s | Mac 21 to 24 ms, iPad 22 to 23 ms, network 23 to 27 ms |
+| MacBook Air M5 16 GB (23 layers) + MacBook Air M3 24 GB (17 layers) | Wi-Fi | 14.5 to 14.8 tk/s | M5 24 to 26 ms, M3 26 to 27 ms, network 17 ms |
+| MacBook Air M5 16 GB (12 layers) + iPad Air M4 12 GB (11 layers) + MacBook Air M3 24 GB (17 layers) | USB-C cable, then Wi-Fi | 13.3 to 13.6 tk/s | M5 15 ms, iPad 14 ms, M3 26 ms, cable 1.1 ms, Wi-Fi 18 to 19 ms |
 
 The rows above were measured with the engine alone. Through the app, from discovery to the local API, on the same three devices lending only part of their memory (7 GB, 8.8 GB and 8 GB):
 
 | Orchard (app, end to end) | Link | Speed | Time per token |
 |---|---|---|---|
-| MacBook Air M5 (20 layers) + MacBook Air M3 (20 layers) | Wi-Fi | 13.8 tokens/s | not broken down |
-| MacBook Air M5 (13 layers) + iPad Air M4 (17 layers) + MacBook Air M3 (10 layers) | USB-C cable, then Wi-Fi | 10.7 to 11.6 tokens/s | M5 26 ms, iPad 24 ms, M3 22 ms, network 10 ms median, 74 ms at the 95th percentile |
-| Same three, with the image encoder (9 + 17 + 14 layers) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tokens/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile |
+| MacBook Air M5 (20 layers) + MacBook Air M3 (20 layers) | Wi-Fi | 13.8 tk/s | not broken down |
+| MacBook Air M5 (13 layers) + iPad Air M4 (17 layers) + MacBook Air M3 (10 layers) | USB-C cable, then Wi-Fi | 10.7 to 11.6 tk/s | M5 26 ms, iPad 24 ms, M3 22 ms, network 10 ms median, 74 ms at the 95th percentile |
+| Same three, with the image encoder (9 + 17 + 14 layers) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile |
 
 In that last orchard a 1280 × 800 screenshot (1,036 prompt tokens) was read in 7.3 s and its text returned correctly.
 
-Three things learnt on the way, all in the code now: a device given more than it lends collapses (the iPad took 127 ms per token with 18 layers and 24 ms with 17, so the placement counts the runtime memory of a slice, not only its weights); the direct wireless link must not be mixed with the access point (the same trio ran at 2.1 to 2.6 tokens/s when one hop used it, with the Wi-Fi round trip at 112 ms on average during generation); and browsing or advertising on peer-to-peer Wi-Fi disturbs the radio (28 ms average round trip to the access point with spikes at 357 ms, against 3.4 ms once the app stops both while it serves).
+Three things learnt on the way, all in the code now: a device given more than it lends collapses (the iPad took 127 ms per token with 18 layers and 24 ms with 17, so the placement counts the runtime memory of a slice, not only its weights); the direct wireless link must not be mixed with the access point (the same trio ran at 2.1 to 2.6 tk/s when one hop used it, with the Wi-Fi round trip at 112 ms on average during generation); and browsing or advertising on peer-to-peer Wi-Fi disturbs the radio (28 ms average round trip to the access point with spikes at 357 ms, against 3.4 ms once the app stops both while it serves).
 
 Every figure, device by device, with the method to add your own: [`docs/measurements/`](docs/measurements/README.md).
 
@@ -82,7 +82,7 @@ Every figure, device by device, with the method to add your own: [`docs/measurem
 
 Memory used: 11.6 GB on the device hosting the first 23 layers (plus an 11.5 GB lookup table that stays on disk), 8.8 GB on the device hosting the last 17. With three devices the load spreads out: 6.3 GB on the M5 (12 layers), 6.0 GB on the iPad (11 layers), 8.8 GB on the M3. Three devices are slower than two here, because the third adds a Wi-Fi hop and the slowest chip; the gain is memory left free on each machine.
 
-**Be clear-eyed about speed.** A single machine with enough memory and a faster chip will beat an orchard of small ones: independent benchmarks put one M5 Max above 100 tokens/s on a model this size. Pommier does not make modest hardware fast. It lets modest hardware run a model it otherwise could not run at all.
+**Be clear-eyed about speed.** A single machine with enough memory and a faster chip will beat an orchard of small ones: independent benchmarks put one M5 Max above 100 tk/s on a model this size. Pommier does not make modest hardware fast. It lets modest hardware run a model it otherwise could not run at all.
 
 Two things set the speed:
 

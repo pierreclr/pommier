@@ -106,12 +106,12 @@ enum TestPage {
       lang: "fr", send: "Envoyer", stop: "Arrêter", newChat: "Nouvelle conversation", placeholder: "Votre message…",
       empty: "Posez une question au verger.", effort: "Réflexion", off: "désactivée", low: "faible", high: "élevée", xhigh: "très élevée",
       reasoning: "Réflexion", stopped: "(arrêté)", key: "Clé d’API", keyNeeded: "Ce serveur demande une clé d’API.",
-      tokensPerSecond: "tokens/s", prompt: "lecture", network: "réseau", error: "Erreur : "
+      tokensPerSecond: "tk/s", prompt: "lecture", network: "réseau", error: "Erreur : "
     } : {
       lang: "en", send: "Send", stop: "Stop", newChat: "New conversation", placeholder: "Your message…",
       empty: "Ask the orchard a question.", effort: "Reasoning", off: "off", low: "low", high: "high", xhigh: "extra high",
       reasoning: "Reasoning", stopped: "(stopped)", key: "API key", keyNeeded: "This server requires an API key.",
-      tokensPerSecond: "tokens/s", prompt: "prompt", network: "network", error: "Error: "
+      tokensPerSecond: "tk/s", prompt: "prompt", network: "network", error: "Error: "
     };
     const $ = (id) => document.getElementById(id);
     document.documentElement.lang = T.lang;

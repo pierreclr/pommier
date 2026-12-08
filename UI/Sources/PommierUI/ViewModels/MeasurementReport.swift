@@ -29,10 +29,10 @@ public struct MeasurementReport: Equatable, Sendable {
             "<!-- pommier-measurement: \(Self.format) -->",
             "- Pommier: \(appVersion)",
             "- Model: \(model.repo), \(model.quantizationBits)-bit, \(model.layerCount) layers",
-            "- Generation: \(Self.number(stats.tokensPerSecond)) tokens/s",
+            "- Generation: \(Self.number(stats.tokensPerSecond)) tk/s",
         ]
         if let reading = stats.promptTokensPerSecond {
-            lines.append("- Prompt reading: \(Self.number(reading)) tokens/s")
+            lines.append("- Prompt reading: \(Self.number(reading)) tk/s")
         }
         if let median = stats.networkMedianMilliseconds {
             var line = "- Network per token: \(Self.number(median)) ms median"

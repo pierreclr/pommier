@@ -14,7 +14,7 @@ Pommier v0.1 is a proof of concept: it serves one model across a few Apple devic
 
 ## Trust and network
 
-- **Keep the GPU at speed between tokens.** In the three-device orchard the M5 took 2.1 ms per layer against 1.0 ms in a cabled pair running at 19.5 tokens/s. The likely cause, not verified yet: the GPU slows down while a device waits for the token to come back. If so, every millisecond saved on the network is also saved on compute, and a light keep-warm load during the wait may pay for itself.
+- **Keep the GPU at speed between tokens.** In the three-device orchard the M5 took 2.1 ms per layer against 1.0 ms in a cabled pair running at 19.5 tk/s. The likely cause, not verified yet: the GPU slows down while a device waits for the token to come back. If so, every millisecond saved on the network is also saved on compute, and a light keep-warm load during the wait may pay for itself.
 - **Return the token through the chain when the origin's Wi-Fi is the noisy one.** The last stage answers the origin directly; when the origin is cabled to its neighbour and its own Wi-Fi has latency spikes, going back through the cable may be faster.
 - **Quiet the system's own peer-to-peer Wi-Fi.** With Pommier closed, one of the test Macs still showed 70 to 110 ms spikes to the access point (AirDrop, Handoff and similar services use the same radio). Document what the owner can turn off, and measure the gain.
 - **A faster wireless transport.** This is the main lever on speed: the direct wireless hop costs 17 to 27 ms per token while a ping on the same link takes 7 ms, so most of the cost is latency spikes. Explore Wi-Fi Aware, datagram transports, traffic classes, keeping the radio on one channel, and per-pair path selection by measured tail latency.
@@ -24,7 +24,7 @@ Pommier v0.1 is a proof of concept: it serves one model across a few Apple devic
 - **Authenticated, encrypted links** built on the system's frameworks (system TLS, Keychain, Secure Enclave keys). v0.1 asks for manual approval of each device but sends data in plaintext and does not prove a device's identity.
 - **Automatic pairing of one person's devices** through iCloud Keychain, keeping "knock at the door" for other people's devices.
 - **Benchmark the links**: home Wi-Fi, direct peer-to-peer Wi-Fi, USB-C, Thunderbolt. Find out whether keeping the radio awake brings Wi-Fi from about 18 ms per round trip to the 5 ms it achieves at best.
-- **Spare devices and redundancy.** Show a device that is in the orchard but not needed ("left out: adding it would slow generation from 20 to 14 tokens/s and free 4 GB on the Mac"), and let it keep a slice ready so it can take over when another device leaves.
+- **Spare devices and redundancy.** Show a device that is in the orchard but not needed ("left out: adding it would slow generation from 20 to 14 tk/s and free 4 GB on the Mac"), and let it keep a slice ready so it can take over when another device leaves.
 - **Re-plan live** when a device leaves or joins, without restarting the conversation.
 - **Background GPU on iPad** with the continued-processing entitlement, so the app need not stay on screen.
 
@@ -59,7 +59,7 @@ We only own a MacBook Air M5 (16 GB), a MacBook Air M3 (24 GB) and an iPad Air M
 
 - **Quitting while a slice is loading crashes the app.** Seen once on a Mac: the app was asked to quit 1.4 s after it started loading its layers, and it crashed in the weight loader (a segmentation fault in MLX's evaluation, while the shutdown was unloading the stage). No data is lost, the next launch is normal, but the system shows a crash report. The shutdown should wait for the load to end, or leave without unloading.
 - **A device's identity is not checked.** Two copies of the app run one after the other on the same Mac, with different identities, answer on the same address; the other devices then took the second for the first and dropped it from the orchard. Goes away with authenticated links.
-- **The speed estimate is optimistic** on a three-device orchard: 13.2 tokens/s announced, 10 to 11 measured.
+- **The speed estimate is optimistic** on a three-device orchard: 13.2 tk/s announced, 10 to 11 measured.
 - **A cabled hop can still go over Wi-Fi.** With two iPads plugged into one Mac, the control link to the second iPad used the cable (0.9 ms) while the pipeline hop from that iPad back to the Mac used Wi-Fi (7.4 ms).
-- **The speed estimate ignores memory pressure.** A Mac lending 11 of its 16 GB was announced at 17 tokens/s with two iPads and measured at 7.0 to 7.7.
+- **The speed estimate ignores memory pressure.** A Mac lending 11 of its 16 GB was announced at 17 tk/s with two iPads and measured at 7.0 to 7.7.
 - **The Mac icon sits inside a second rounded square in the Dock.** The Mac app ships the same artwork as the iPad app, a white rounded tile, and macOS draws it on its own grey plate. The Mac needs its own icon, drawn edge to edge the way macOS expects (the iPad one is fine).
