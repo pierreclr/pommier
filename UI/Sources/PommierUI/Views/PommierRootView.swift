@@ -62,6 +62,7 @@ private struct OrchardPage: View {
                 EndpointSection(store: store, showsDetails: showsConnectionDetails)
                 DevicesSection(store: store)
                 ModelSection(store: store)
+                ShareMeasurementsSection(store: store)
             }
         }
     }

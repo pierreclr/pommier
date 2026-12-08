@@ -7,6 +7,30 @@ What real devices and real orchards do, measured, so that anyone can compare a s
 | [`devices.md`](devices.md) | One row per device: time per layer, disk read speed. |
 | [`orchards.md`](orchards.md) | One row per orchard: which devices, which links, tokens per second. |
 
+## The quick way: from the app
+
+At the bottom of the app's page, **Share your measurements** shows a report of the orchard as it runs and opens a GitHub issue with it filled in. Nothing is sent by the app: you read the text, edit it if you wish, and submit it yourself. A maintainer then copies it into the tables.
+
+### What the report holds (format 1)
+
+    <!-- pommier-measurement: 1 -->
+    - Pommier: 0.2 (3)
+    - Model: mlx-community/Qwen4-35B-A3B-4bit, 4-bit, 40 layers
+    - Generation: 11.2 tokens/s
+    - Prompt reading: 180.0 tokens/s
+    - Network per token: 10.0 ms median, 74.0 ms at the 95th percentile (512 samples)
+
+    | # | Device | Chip | Memory | System | Layers | Time per token | Link to the reporting device | Round trip |
+    |---|---|---|---|---|---|---|---|---|
+    | 1 | Mac17,3 | Apple M5 | 16 GB | macOS 26.3.1 | 9 | 25.0 ms | this device |  |
+    | 2 | iPad16,8 | Apple M4 | 12 GB | iPadOS 26.6.1 | 17 | 22.0 ms | cable | 1.10 ms |
+
+    Notes (cables, network, anything unusual):
+
+One row per device that hosts layers, in pipeline order. The speeds are those of the last request answered. It never holds a device name, a device identifier, an address, or anything sent to the model; the code is [`MeasurementReport.swift`](../../UI/Sources/PommierUI/ViewModels/MeasurementReport.swift) and a test checks it. The format number changes if the layout does.
+
+The same layout is the [issue template](../../.github/ISSUE_TEMPLATE/measurement.md), for measurements written by hand.
+
 ## What makes a row trustworthy
 
 A row is accepted when someone else could reproduce it:

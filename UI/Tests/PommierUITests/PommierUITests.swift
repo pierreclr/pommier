@@ -500,3 +500,56 @@ final class KnockQueueTests: XCTestCase {
         XCTAssertEqual(row.slices.map(\.status), ["Downloading its part · 41%", "Downloading its part · 30%"])
     }
 }
+
+final class MeasurementReportTests: XCTestCase {
+    private func host(_ info: DeviceInfo, link: LinkKind, layers: Range<Int>, ms: Double, latency: Double?) -> DeviceState {
+        DeviceState(
+            info: info, membership: .member, link: link, isReachable: true, lentMemoryBytes: 8 * GiB,
+            usedMemoryBytes: 6 * GiB, layers: layers, activity: .computing(millisecondsPerToken: ms),
+            latencyMilliseconds: latency)
+    }
+
+    private func runningSnapshot() -> OrchardSnapshot {
+        let laptop = MockFixtures.deskLaptop, pad = MockFixtures.kitchenIPad
+        let model = MockFixtures.qwen4bit
+        return OrchardSnapshot(
+            thisDevice: laptop.id,
+            devices: [
+                host(laptop, link: .thisDevice, layers: 0..<23, ms: 22.5, latency: nil),
+                host(pad, link: .wired, layers: 23..<model.layerCount, ms: 24, latency: 1.1),
+            ],
+            models: [ModelState(descriptor: model, install: .installed, isRunning: true)],
+            placement: Placement(
+                model: model.repo,
+                slices: [
+                    .init(device: laptop.id, layers: 0..<23, memoryBytes: 6 * GiB, diskBytes: 0),
+                    .init(device: pad.id, layers: 23..<model.layerCount, memoryBytes: 6 * GiB, diskBytes: 0),
+                ], estimatedTokensPerSecond: 20),
+            lastGeneration: GenerationStats(tokensPerSecond: 19.44, promptTokensPerSecond: 167, tokensGenerated: 200))
+    }
+
+    func testNothingToShareBeforeAModelAnswered() {
+        var snapshot = runningSnapshot()
+        snapshot.lastGeneration = nil
+        XCTAssertNil(MeasurementReport(snapshot: snapshot, appVersion: "0.2 (3)"))
+    }
+
+    func testReportHoldsHardwareAndSpeedsButNoNameOrIdentifier() throws {
+        let snapshot = runningSnapshot()
+        let report = try XCTUnwrap(MeasurementReport(snapshot: snapshot, appVersion: "0.2 (3)"))
+        XCTAssertTrue(report.body.hasPrefix("<!-- pommier-measurement: 1 -->"))
+        XCTAssertTrue(report.body.contains("- Pommier: 0.2 (3)"))
+        XCTAssertTrue(report.body.contains("- Generation: 19.4 tokens/s"))
+        XCTAssertTrue(report.body.contains("- Prompt reading: 167.0 tokens/s"))
+        XCTAssertTrue(report.body.contains("| macOS 26.2 | 23 | 22.5 ms | this device |  |"))
+        XCTAssertTrue(report.body.contains("| iPadOS 26.2 |"))
+        XCTAssertTrue(report.body.contains("| 24.0 ms | cable | 1.10 ms |"))
+        for device in snapshot.devices {
+            XCTAssertTrue(report.body.contains(device.info.modelIdentifier))
+            XCTAssertFalse(report.body.contains(device.info.name), "device name in the report")
+            XCTAssertFalse(report.body.contains(device.id.rawValue), "device identifier in the report")
+        }
+        XCTAssertEqual(report.issueURL.host, "github.com")
+        XCTAssertTrue(report.issueURL.absoluteString.contains("/pierreclr/pommier/issues/new?title=Measurement"))
+    }
+}

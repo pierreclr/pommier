@@ -161,3 +161,14 @@
 "This version always shares the model between two devices or more, even when one could hold it. Pair another Mac or iPad." = "Cette version partage toujours le modèle entre deux appareils ou plus, même quand un seul pourrait le contenir. Jumelez un autre Mac ou iPad.";
 "The model is paused" = "Le modèle est en pause";
 "%@ serves the model on its own local address: connect from that device." = "%@ sert le modèle sur sa propre adresse locale : connectez-vous depuis cet appareil.";
+
+/* Share measurements */
+"Share your measurements" = "Partager vos mesures";
+"Pommier is an open project. Its speed tables are filled in by people who measure their own devices. Yours can help someone decide what to plug in." = "Pommier est un projet ouvert. Ses tableaux de vitesse sont remplis par des gens qui mesurent leurs propres appareils. Les vôtres peuvent aider quelqu’un à choisir quoi brancher.";
+"Pommier sends nothing by itself. The button opens a GitHub page in your browser with the text below, which you can edit before you submit it. It holds device models, system versions and speeds; no device name, no address, nothing you asked the model." = "Pommier n’envoie rien de lui-même. Le bouton ouvre une page GitHub dans votre navigateur avec le texte ci-dessous, que vous pouvez modifier avant de l’envoyer. Il contient des modèles d’appareils, des versions de système et des vitesses ; aucun nom d’appareil, aucune adresse, rien de ce que vous avez demandé au modèle.";
+"Hide what is sent" = "Masquer ce qui est envoyé";
+"See what is sent" = "Voir ce qui est envoyé";
+"Open on GitHub" = "Ouvrir sur GitHub";
+"Copy the measurements" = "Copier les mesures";
+"Start a model and send it a request: the measurements appear here." = "Démarrez un modèle et envoyez-lui une requête : les mesures apparaissent ici.";
+"Measurements already published" = "Mesures déjà publiées";
