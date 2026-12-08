@@ -10,6 +10,11 @@ h1 { font-size: 17px; margin: 0; }
 #sub { opacity: .6; font-size: 13px; flex: 1; }
 label { font-size: 13px; opacity: .8; }
 select { font: inherit; font-size: 13px; }
+#tune { font-size: 13px; padding: 2px 10px; }
+#sampling { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+#sampling[hidden] { display: none; }
+#sampling input { font: 13px ui-monospace, monospace; width: 74px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+#sampling button { font-size: 13px; padding: 2px 10px; }
 #log { flex: 1; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .turn { margin: 0 0 16px; }
 .user { font-weight: 600; white-space: pre-wrap; }
@@ -42,7 +47,16 @@ button:disabled { opacity: .4; }
       <option value="off">off</option><option value="low">low</option><option value="high">high</option><option value="xhigh">xhigh</option>
     </select>
   </label>
+  <button type="button" id="tune" title="Sampling settings">Sampling</button>
 </header>
+<div id="sampling" hidden>
+  <label title="0 always takes the most likely token; higher is more varied. Empty: the server's default (0.7).">Temperature <input id="temperature" type="number" min="0" max="2" step="0.1" placeholder="0.7"></label>
+  <label title="Keeps the most likely tokens whose probabilities add up to this. Empty: the server's default (0.8).">Top-p <input id="top_p" type="number" min="0" max="1" step="0.05" placeholder="0.8"></label>
+  <label title="Draws among this many most likely tokens at most; 0 for no limit. Empty: the server's default (20).">Top-k <input id="top_k" type="number" min="0" step="1" placeholder="20"></label>
+  <label title="Makes tokens already used less likely, against loops. Empty: the server's default (0).">Presence penalty <input id="presence_penalty" type="number" min="-2" max="2" step="0.1" placeholder="0"></label>
+  <label title="The same seed gives the same answer to the same conversation. Empty: a new draw each time.">Seed <input id="seed" type="number" min="0" step="1" placeholder="random"></label>
+  <button type="button" id="defaults">Defaults</button>
+</div>
 <div id="log"></div>
 <form id="form">
   <div id="pending"></div>
@@ -63,6 +77,24 @@ fetch('/v1/models').then(r => r.json())
   .catch(e => { $('sub').textContent = 'API unreachable: ' + e.message; });
 effort.value = localStorage.getItem('pommier-effort') || 'off';
 effort.onchange = () => localStorage.setItem('pommier-effort', effort.value);
+
+// Sampling settings: an empty field leaves the server's default. Remembered like the thinking level.
+const samplingFields = ['temperature', 'top_p', 'top_k', 'presence_penalty', 'seed'];
+for (const name of samplingFields) {
+  $(name).value = localStorage.getItem('pommier-' + name) || '';
+  $(name).onchange = () => localStorage.setItem('pommier-' + name, $(name).value);
+}
+$('sampling').hidden = localStorage.getItem('pommier-sampling-open') !== '1';
+$('tune').onclick = () => { const box = $('sampling'); box.hidden = !box.hidden; localStorage.setItem('pommier-sampling-open', box.hidden ? '0' : '1'); };
+$('defaults').onclick = () => { for (const name of samplingFields) { $(name).value = ''; localStorage.removeItem('pommier-' + name); } };
+function samplingChoices() {
+  const chosen = {};
+  for (const name of samplingFields) {
+    const value = $(name).value.trim();
+    if (value !== '' && !Number.isNaN(Number(value))) chosen[name] = Number(value);
+  }
+  return chosen;
+}
 
 // A small Markdown renderer: the text is escaped first, so nothing the model writes runs as HTML.
 const escapeHTML = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -171,11 +203,12 @@ $('form').onsubmit = async e => {
   const seconds = (a, b) => ((b - a) / 1000).toFixed(1);
   const timer = setInterval(() => { if (!first) stats.textContent = 'waiting for the first token… ' + seconds(started, performance.now()) + ' s'; }, 200);
   abort = new AbortController();
+  const sampling = samplingChoices();
   try {
     const response = await fetch('/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
       body: JSON.stringify({ model, messages, stream: true, max_tokens: 8192, reasoning_effort: effort.value,
-                             stream_options: { include_usage: true } })
+                             stream_options: { include_usage: true }, ...sampling })
     });
     if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + await response.text());
     const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -215,7 +248,8 @@ $('form').onsubmit = async e => {
       + (reasoning && firstAnswer ? ' · answer after ' + seconds(started, firstAnswer) + ' s' : '')
       + ' · ' + count + ' tokens in ' + elapsed.toFixed(1) + ' s · ' + (elapsed > 0 ? (count / elapsed).toFixed(1) : '–') + ' tokens/s'
       + ' · total ' + seconds(started, end) + ' s' + (usage && usage.prompt_tokens ? ' · prompt ' + usage.prompt_tokens + ' tokens' : '')
-      + ' · thinking ' + effort.value;
+      + ' · thinking ' + effort.value
+      + Object.entries(sampling).map(([name, value]) => ' · ' + name + ' ' + value).join('');
     messages.push({ role: 'assistant', content });
   }
   send.disabled = false; stop.hidden = true; input.focus(); scroll();

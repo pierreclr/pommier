@@ -23,6 +23,9 @@ From discovery to the local API, devices lending part of their memory (7 GB, 8.8
 | MacBook Air M5 (13) + iPad Air M4 (17) + MacBook Air M3 (10) | USB-C cable, then Wi-Fi | 10.7 to 11.6 tokens/s | M5 26 ms, iPad 24 ms, M3 22 ms, network 10 ms median, 74 ms at the 95th percentile | 2026-12 | @pierreclr |
 | Same three, with the image encoder (9 + 17 + 14) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tokens/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile | 2026-12 | @pierreclr |
 | Same three, with the image encoder (9 + 17 + 14), sampling on | Wi-Fi on both hops (7.8 and 8.3 ms round trip) | 10.5 to 11.6 tokens/s | not broken down | 2026-12 | @pierreclr |
+| MacBook Air M5 16 GB (17) + iPad Air M4 12 GB (17) + iPad Air M2 8 GB (6), with the image encoder, sampling on | Both iPads on USB 2 cables to the Mac (0.7 and 0.9 ms round trip), but the hops iPad to iPad and iPad M2 to Mac went over Wi-Fi (7.7 and 7.4 ms) | 7.0 to 7.7 tokens/s | M5 31 ms, iPad M4 26 ms, iPad M2 not reported, network 15 ms median, 154 ms at the 95th percentile | 2026-12 | @pierreclr |
+
+The last row is slower than the row above it although it has one cable more: the Mac held 17 layers with 13% of its memory free and ran at 1.8 ms per layer instead of 0.96, and the 8 GB iPad was slow. The estimate announced 17 tokens/s. Offered both, the placement picks the M3 and leaves the iPad Air M2 out.
 
 ## Not measured yet
 

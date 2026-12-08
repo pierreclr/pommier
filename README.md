@@ -138,8 +138,8 @@ Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une
 
 - **Pas de chiffrement pour l'instant.** Un appareil ne rejoint le parc qu'après qu'on a accepté son « toc toc », mais les appareils se parlent ensuite en clair sur le réseau local, et l'identité d'un appareil est déclarée, pas prouvée. Les liaisons chiffrées et authentifiées par les outils du système d'Apple sont sur la feuille de route. D'ici là, à n'utiliser que sur un réseau de confiance.
 - **Les liaisons sans fil sont lentes et irrégulières.** Chaque saut sans fil ajoute 17 à 27 ms par jeton, surtout à cause de pointes de latence. Le montage le plus propre est filaire : tous les appareils en Ethernet sur un commutateur, ou en Thunderbolt entre Mac. Quelques Mac de bureau sur le commutateur d'une entreprise devraient rendre le coût du réseau négligeable (environ 1 ms par saut mesuré en USB-C ; Ethernet et Thunderbolt ne sont pas encore mesurés). Le gigabit suffit pour la génération ; un lien plus rapide ne sert qu'à la lecture de très longues questions, où environ 16 Ko par jeton de la question traversent chaque saut.
-- **Une demande à la fois**, choix du jeton le plus probable, pas de réglage d'échantillonnage.
-- **La réflexion du modèle est coupée.**
+- **Une demande à la fois.** Le jeton suivant est tiré au hasard parmi les plus probables (température 0,7, top-p 0,8, top-k 20, sauf si la demande fixe `temperature`, `top_p`, `top_k`, `presence_penalty` ou `seed`) : la même question ne reçoit donc pas toujours la même réponse ; `temperature: 0` ou un `seed` la rend reproductible.
+- **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de jetons.
 - **La première demande après le chargement paie une mise en route** de plusieurs secondes sur le premier appareil.
 - **Un appareil à court de mémoire cale.** Avec 23 couches sur un Mac de 16 Go, la mémoire libre tombe vers 10 % et une demande après une pause peut attendre plusieurs secondes.
 - **La prise en charge de Qwen 4 dépend d'une demande de fusion non intégrée** de `mlx-swift-lm`, plus un petit correctif dans `Engine/patches/`.
@@ -171,6 +171,8 @@ L'app iPad se compile depuis `App/Pommier.xcodeproj` (cible `PommierNode`) avec 
 ```sh
 python3 scripts/chat/server.py   # ouvre http://127.0.0.1:11480/
 ```
+
+Elle affiche le Markdown, accepte une image collée ou glissée, et propose un menu pour le niveau de réflexion et un panneau **Sampling** (température, top-p, top-k, pénalité de présence, seed) pour essayer des réglages sans écrire de requête.
 
 ## Contribuer
 

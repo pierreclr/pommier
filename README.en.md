@@ -138,8 +138,8 @@ Slicing is specific to a model architecture, so models are added one family at a
 
 - **No encryption yet.** A device joins only after someone accepts its knock at the door, but devices then talk in plaintext on the local network and a device's identity is claimed, not proven. Encrypted, authenticated links built on Apple's system frameworks are on the roadmap. Until then, use it only on a network you trust.
 - **Wireless links are slow and uneven.** Each wireless hop adds 17 to 27 ms per token, mostly from latency spikes. The cleanest setup is wired: every device on Ethernet through a switch, or Thunderbolt between Macs. A few desktop Macs on an office switch should make the network cost negligible (about 1 ms per hop measured over USB-C; Ethernet and Thunderbolt are not measured yet). Gigabit is enough for generation; faster links only help when reading very long prompts, where about 16 KB per prompt token crosses every hop.
-- **One request at a time**, greedy decoding, no sampling settings.
-- **The model's reasoning mode is off.**
+- **One request at a time.** The next token is drawn at random among the likely ones (temperature 0.7, top-p 0.8, top-k 20 unless the request sets `temperature`, `top_p`, `top_k`, `presence_penalty` or `seed`), so the same question does not always get the same answer; `temperature: 0` or a `seed` makes it repeatable.
+- **The model's reasoning mode is off unless asked for** (`reasoning_effort`: `low`, `high` or `xhigh`). It makes answers better on hard questions and much slower: the model can think for thousands of tokens.
 - **The first request after loading pays a warm-up** of several seconds on the first device.
 - **A device short on memory stalls.** With 23 layers on a 16 GB Mac, free memory drops to about 10% and a request after a pause can wait several seconds.
 - **Qwen 4 support depends on an unmerged pull request** of `mlx-swift-lm`, plus a small patch in `Engine/patches/`.
@@ -171,6 +171,8 @@ The iPad app builds from `App/Pommier.xcodeproj` (target `PommierNode`) with you
 ```sh
 python3 scripts/chat/server.py   # opens http://127.0.0.1:11480/
 ```
+
+It renders Markdown, takes pasted or dropped images, and has a menu for the thinking level and a **Sampling** panel (temperature, top-p, top-k, presence penalty, seed) to try settings without writing a request.
 
 ## Contributing
 

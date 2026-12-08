@@ -1,6 +1,6 @@
 # Releasing on the App Store (Mac and iPad)
 
-State on 2026-12-08: the project is prepared; nothing has been created in a developer account and nothing has been uploaded. 
+State on 2026-12-09: version 0.1 is in App Store Connect for both platforms and has been submitted for review. 
 
 ## What is ready in the repository
 

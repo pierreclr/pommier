@@ -3,7 +3,7 @@ import Foundation
 // Reading OpenAI and Ollama request bodies into one validated plan.
 //
 // Request parameters (OpenAI `POST /v1/chat/completions`; `/v1/completions` and Ollama follow
-// the same rules for their own spellings). Decoding is greedy. Ollama `/api/chat` messages
+// the same rules for their own spellings). Ollama `/api/chat` messages
 // take `images` (base64, no data-URL prefix) in user messages; they render before the
 // message text.
 //
