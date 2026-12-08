@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Pommier – chat</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;display:flex;flex-direction:column;height:100vh;box-sizing:border-box}
+h1{font-size:17px;margin:0 0 4px}#sub{opacity:.6;font-size:13px;margin-bottom:12px}
+#log{flex:1;overflow:auto;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:8px;padding:14px}
+.m{margin:0 0 14px;white-space:pre-wrap}.u{font-weight:600}.s{font:12px ui-monospace,monospace;opacity:.6;margin-top:4px}
+form{display:flex;gap:8px;margin-top:12px}textarea{flex:1;font:inherit;padding:10px;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 35%,transparent);background:transparent;color:inherit;resize:none;height:64px}
+button{font:inherit;padding:0 18px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}button:disabled{opacity:.4}
+</style>
+<h1>Pommier – try the orchard</h1><div id="sub">loading…</div>
+<div id="log"></div>
+<form id="f"><textarea id="q" placeholder="Your message (Return to send, Shift+Return for a new line)" autofocus></textarea><button id="b">Send</button><button type="button" id="r">Clear</button></form>
+<script>
+const log=document.getElementById('log'),q=document.getElementById('q'),b=document.getElementById('b'),sub=document.getElementById('sub');
+let model='',msgs=[];
+fetch('/v1/models').then(r=>r.json()).then(d=>{model=d.data[0].id;sub.textContent=model+' · local API'}).catch(e=>sub.textContent='API unreachable: '+e);
+function add(cls,t){const d=document.createElement('div');d.className='m '+cls;d.textContent=t;log.appendChild(d);log.scrollTop=1e9;return d}
+document.getElementById('r').onclick=()=>{msgs=[];log.textContent=''};
+q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();document.getElementById('f').requestSubmit()}};
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const t=q.value.trim();if(!t||b.disabled)return;q.value='';b.disabled=true;
+ add('u',t);msgs.push({role:'user',content:t});const out=add('a',''),st=add('s','waiting for the first token…');
+ const t0=performance.now();let t1=0,n=0,txt='',usage=null;
+ const tick=setInterval(()=>{if(!t1)st.textContent='waiting for the first token… '+((performance.now()-t0)/1000).toFixed(1)+' s'},200);
+ try{const r=await fetch('/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,messages:msgs,stream:true,max_tokens:1024})});
+  if(!r.ok)throw new Error('HTTP '+r.status+' '+await r.text());
+  const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+  for(;;){const{done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;
+   while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(!line.startsWith('data:'))continue;const p=line.slice(5).trim();if(p==='[DONE]')continue;
+    let j;try{j=JSON.parse(p)}catch{continue}if(j.usage)usage=j.usage;const c=j.choices&&j.choices[0]&&j.choices[0].delta&&j.choices[0].delta.content;
+    if(c){if(!t1)t1=performance.now();n++;txt+=c;out.textContent=txt;log.scrollTop=1e9;
+     const s=(performance.now()-t1)/1000;st.textContent='first token: '+((t1-t0)/1000).toFixed(1)+' s · '+n+' chunks · '+(s>0.5?(n/s).toFixed(1):'…')+' /s'}}}
+  const end=performance.now(),k=usage&&usage.completion_tokens||n,s=(end-(t1||end))/1000;
+  st.textContent='first token: '+(((t1||end)-t0)/1000).toFixed(1)+' s · '+k+' tokens in '+s.toFixed(1)+' s · '+(s>0?(k/s).toFixed(1):'–')+' tokens/s · total '+((end-t0)/1000).toFixed(1)+' s'+(usage&&usage.prompt_tokens?' · prompt '+usage.prompt_tokens+' tokens':'');
+  msgs.push({role:'assistant',content:txt});
+ }catch(err){st.textContent='error: '+err.message;msgs.pop()}
+ clearInterval(tick);b.disabled=false;q.focus()};
+</script></html>

@@ -129,7 +129,7 @@ Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une
 | `UI/` | Interface SwiftUI pour Mac et iPad | Fonctionne |
 | `App/` | L'app Mac, l'app iPad et un outil en ligne de commande | Fonctionne |
 | `Design/` | Icône et langage visuel | Icône faite |
-| `scripts/` | Fabrique l'image disque pour Mac | |
+| `scripts/` | Fabrique l'image disque pour Mac ; page de discussion pour essayer un parc (`scripts/chat/`) | |
 | `docs/` | Documentation de référence, schémas, et études datées dans `docs/research/` (en anglais). Point d'entrée : [`docs/README.md`](docs/README.md) | |
 
 ## Limites connues
@@ -163,6 +163,12 @@ cd .. && scripts/make-dmg.sh     # produit build/Pommier-0.1.dmg, signé ad hoc
 L'app iPad se compile depuis `App/Pommier.xcodeproj` (cible `PommierNode`) avec votre propre équipe de signature.
 
 **Essayer.** Ouvrez l'app sur deux appareils du même réseau, ou reliés par un câble USB-C. Sur l'un, cliquez « Frapper » à côté de l'autre ; acceptez sur l'autre. Puis « Installer » et « Démarrer » : chaque appareil télécharge sa part du modèle depuis Hugging Face, et l'app affiche l'adresse de l'API locale. Aucune version compilée n'est distribuée pour l'instant ; la publication sur l'App Store est en préparation (`docs/release/app-store.md`).
+
+**Discuter avec le parc.** Une fois le parc en service, une petite page de discussion permet de l'essayer et affiche sous chaque réponse le délai avant le premier jeton et le débit :
+
+```sh
+python3 scripts/chat/server.py   # ouvre http://127.0.0.1:11480/
+```
 
 ## Contribuer
 

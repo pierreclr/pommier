@@ -53,13 +53,13 @@ EOF
 archive() {  # scheme, destination, archive name, then extra build settings
     local scheme="$1" destination="$2" name="$3"
     shift 3
-    echo "archiving $scheme…"
+    echo "archiving ${scheme}..."
     xcodebuild -project "$ROOT/App/Pommier.xcodeproj" -scheme "$scheme" -configuration Release \
         -destination "$destination" -derivedDataPath "$DERIVED" \
         -archivePath "$OUT/$name.xcarchive" \
         -skipMacroValidation -skipPackagePluginValidation -allowProvisioningUpdates \
         DEVELOPMENT_TEAM="$POMMIER_TEAM_ID" "$@" archive | tail -n 3
-    echo "exporting $scheme…"
+    echo "exporting ${scheme}..."
     xcodebuild -exportArchive -archivePath "$OUT/$name.xcarchive" -exportPath "$OUT/$name" \
         -exportOptionsPlist "$OPTIONS" -allowProvisioningUpdates | tail -n 3
 }
@@ -67,6 +67,7 @@ archive() {  # scheme, destination, archive name, then extra build settings
 if [[ "$ONLY" != "ipad" ]]; then
     archive Pommier 'generic/platform=macOS' Pommier-mac \
         PRODUCT_BUNDLE_IDENTIFIER="$MAC_ID" \
+        ARCHS=arm64 \
         ENABLE_APP_SANDBOX=YES CODE_SIGN_ENTITLEMENTS=Mac/Pommier-AppStore.entitlements
 fi
 if [[ "$ONLY" != "mac" ]]; then
