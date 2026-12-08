@@ -74,6 +74,8 @@ In that last orchard a 1280 × 800 screenshot (1,036 prompt tokens) was read in 
 
 Three things learnt on the way, all in the code now: a device given more than it lends collapses (the iPad took 127 ms per token with 18 layers and 24 ms with 17, so the placement counts the runtime memory of a slice, not only its weights); the direct wireless link must not be mixed with the access point (the same trio ran at 2.1 to 2.6 tokens/s when one hop used it, with the Wi-Fi round trip at 112 ms on average during generation); and browsing or advertising on peer-to-peer Wi-Fi disturbs the radio (28 ms average round trip to the access point with spikes at 357 ms, against 3.4 ms once the app stops both while it serves).
 
+Every figure, device by device, with the method to add your own: [`docs/measurements/`](docs/measurements/README.md).
+
 **Fast links are not tested yet.** The only cable measured is a plain USB-C cable between a Mac and an iPad. Neither Thunderbolt between two Macs nor Ethernet through a switch has been tried, although that is where the approach should be at its best.
 
 **The network is the part to improve.** Pommier works out of the box without a cable: devices find each other and talk directly, with no access point needed. That wireless hop currently costs 17 to 27 ms per token, against about 1 ms over a cable, so a wireless pair runs at roughly two thirds of the cabled speed. For the best performance today, connect the devices directly (USB-C or Thunderbolt) or put them on a fast wired network. A faster wireless transport is the first item on the roadmap; v0.1 does not attempt it.

@@ -7,6 +7,7 @@ What lives where, so that a new note has an obvious home.
 | [`../README.md`](../README.md) | What Pommier is, what to expect, how to build. The only page a newcomer must read. Written in French; English version in [`README.en.md`](../README.en.md). |
 | [`../ROADMAP.md`](../ROADMAP.md) | Everything v0.1 does not do. An idea goes there, not into the code. |
 | `docs/` (this folder) | Reference documentation: how the project works **today**. Updated when the code changes. |
+| [`docs/measurements/`](measurements/) | Measured speeds per device and per orchard, with the method. Rows are added, never edited; contributions welcome. |
 | [`docs/research/`](research/) | Studies: a question, what was found, a verdict. Dated, **not** updated afterwards. |
 | [`docs/assets/`](assets/) | Diagrams used by the documentation. |
 | `Design/` | The icon and the visual language of the app. |

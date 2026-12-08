@@ -59,7 +59,7 @@ final class PommierAppModel {
 /// to drive several instances on one Mac without touching their windows.
 ///
 ///     knock <device-id> | accept <device-id> | decline <device-id> | remove <device-id>
-///     lend <GB> | install | start | stop | delete | snapshot <file.png> [dark] [width] | quit
+///     lend <GB> | install | start | stop | delete | snapshot <file.png> [dark] [width] | diskspeed | quit
 @MainActor
 final class DevTools {
     weak var model: PommierAppModel?
@@ -135,6 +135,44 @@ final class DevTools {
                     }
                 }
             #endif
+        case "diskspeed":
+            // Reads up to 2 GiB of the largest file of the data folder, file cache bypassed.
+            let directory = model.configuration.dataDirectory
+            let log = model.log
+            DispatchQueue.global(qos: .userInitiated).async {
+                var largest: (url: URL, size: Int)?
+                let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
+                for case let url as URL in FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys) ?? .init() {
+                    guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                        let size = values.fileSize, size > (largest?.size ?? 0)
+                    else { continue }
+                    largest = (url, size)
+                }
+                guard let largest, largest.size > 64 << 20 else {
+                    log.write("DEV: diskspeed needs a large file in the data folder (install the model first)")
+                    return
+                }
+                let descriptor = open(largest.url.path, O_RDONLY)
+                guard descriptor >= 0 else { return log.write("DEV: diskspeed cannot open \(largest.url.lastPathComponent)") }
+                defer { close(descriptor) }
+                _ = fcntl(descriptor, F_NOCACHE, 1)
+                let block = 8 << 20
+                let buffer = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: 16384)
+                defer { buffer.deallocate() }
+                let limit = min(largest.size, 2 << 30)
+                var total = 0
+                let started = DispatchTime.now().uptimeNanoseconds
+                while total < limit {
+                    let count = read(descriptor, buffer, block)
+                    if count <= 0 { break }
+                    total += count
+                }
+                let seconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+                log.write(String(
+                    format: "DEV: diskspeed read %.2f GiB of %@ (%.1f GiB) in %.2f s: %.0f MB/s",
+                    Double(total) / 1_073_741_824, largest.url.lastPathComponent, Double(largest.size) / 1_073_741_824,
+                    seconds, Double(total) / 1e6 / seconds))
+            }
         case "quit":
             Task {
                 await model.shutdown()
