@@ -8,6 +8,9 @@ import PommierOrchard
 import PommierOrchardLive
 import PommierRuntime
 import PommierUI
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 @MainActor
 final class PommierAppModel {
@@ -111,6 +114,25 @@ final class DevTools {
                     LiveSnapshot.render(
                         store: model.store, to: URL(fileURLWithPath: argument), dark: words.contains("dark"),
                         width: width, log: model.log)
+                }
+            #else
+                // On iPad: the window as it is on screen, into the data folder.
+                if let argument,
+                    let window = UIApplication.shared.connectedScenes
+                        .compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow)
+                {
+                    let style: UIUserInterfaceStyle = words.contains("dark") ? .dark : .light
+                    window.overrideUserInterfaceStyle = style
+                    let target = model.configuration.dataDirectory.appendingPathComponent(argument)
+                    let log = model.log
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                        }
+                        try? image.pngData()?.write(to: target)
+                        window.overrideUserInterfaceStyle = .unspecified
+                        log.write("DEV: snapshot written to \(target.lastPathComponent)")
+                    }
                 }
             #endif
         case "quit":

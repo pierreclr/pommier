@@ -63,11 +63,13 @@ public enum ListeningScope: Equatable, Sendable {
 
 /// The endpoint as the Orchard header shows it: address, state, who can reach it.
 public struct EndpointSummary: Equatable, Sendable {
-    public enum State: Equatable, Sendable { case serving, starting, notServing, unavailable }
+    public enum State: Equatable, Sendable { case serving, starting, notServing, unavailable, servedElsewhere }
 
     public var state: State
     public var address: URL?
     public var modelName: String?
+    /// Name of the device whose local address serves the model, when it is not this one.
+    public var serverName: String?
 
     public init(snapshot: OrchardSnapshot) {
         address = snapshot.apiEndpoint
@@ -79,8 +81,14 @@ public struct EndpointSummary: Equatable, Sendable {
             state = .starting
             modelName = name
         case .unavailable:
-            state = .unavailable
             modelName = snapshot.models.first { $0.isRunning }?.descriptor.displayName
+            if let server = snapshot.servedBy, server != snapshot.thisDevice, snapshot.pausedReason == nil {
+                // The orchard is serving; the address is on the device at the head of the chain.
+                state = .servedElsewhere
+                serverName = snapshot.devices.first { $0.id == server }?.info.name ?? server.rawValue
+            } else {
+                state = .unavailable
+            }
         case .ready(let endpoint, _, let name):
             state = .serving
             address = endpoint
@@ -96,7 +104,16 @@ public struct EndpointSummary: Equatable, Sendable {
         case .starting: return trf("%@ is getting ready", modelName ?? "")
         case .notServing: return tr("Not serving: no model is running")
         case .unavailable: return tr("Not answering: a device is missing")
+        case .servedElsewhere: return trf("Serving %@", modelName ?? "")
         }
+    }
+
+    /// Shown in place of the address when this device has none to offer.
+    public var hint: String {
+        if state == .servedElsewhere, let serverName {
+            return trf("%@ serves the model on its own local address: connect from that device.", serverName)
+        }
+        return tr("Start a model below to get an address that tools can use.")
     }
 }
 

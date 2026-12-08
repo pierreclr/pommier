@@ -53,7 +53,7 @@ struct EndpointSection: View {
                         .foregroundStyle(Theme.secondaryInk)
                     }
                 } else {
-                    Text(tr("Start a model below to get an address that tools can use."))
+                    Text(endpoint.hint)
                         .font(.callout)
                         .foregroundStyle(Theme.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +81,7 @@ struct EndpointSection: View {
 
     @ViewBuilder private func stateMark(_ state: EndpointSummary.State) -> some View {
         switch state {
-        case .serving: LiveDot()
+        case .serving, .servedElsewhere: LiveDot()
         case .starting: Image(systemName: "hourglass").accessibilityHidden(true)
         case .notServing: Pad(style: .ring, diameter: 10).frame(width: 16)
         case .unavailable: Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)

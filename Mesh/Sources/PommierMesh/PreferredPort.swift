@@ -10,33 +10,35 @@ public enum PreferredPort {
     public static let control: UInt16 = 11436
     public static let stage: UInt16 = 11437
 
-    /// `port` when nothing listens on it, else 0 (any port; a second instance on one machine).
+    /// `port` when nothing answers on it, else 0 (any port; a second instance on one machine).
     ///
-    /// Waits up to `patience` seconds for it: an instance that was just quit can hold the port
-    /// for a moment, and a relaunch must not drift to a random port for that.
-    public static func ifFree(_ port: UInt16, patience: TimeInterval = 3) -> UInt16 {
+    /// The test is a connection to the port on this machine, not a trial bind: right after an
+    /// instance quits, a trial bind keeps failing for a long time (more than fifteen seconds
+    /// seen on a Mac) although nothing listens any more, and a relaunch then drifted to a
+    /// random port that the other devices did not know. Waits up to `patience` seconds for an
+    /// instance that is still quitting.
+    public static func ifFree(_ port: UInt16, patience: TimeInterval = 5) -> UInt16 {
         let deadline = Date().addingTimeInterval(patience)
         while true {
-            if probe(port) != 0 { return port }
+            if !isServed(port) { return port }
             if Date() >= deadline { return 0 }
             Thread.sleep(forTimeInterval: 0.25)
         }
     }
 
-    private static func probe(_ port: UInt16) -> UInt16 {
-        let descriptor = socket(AF_INET6, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { return 0 }
+    /// Whether something on this machine accepts connections on `port`.
+    public static func isServed(_ port: UInt16) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
-        var yes: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in6()
-        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        address.sin6_family = sa_family_t(AF_INET6)
-        address.sin6_port = port.bigEndian
-        address.sin6_addr = in6addr_any
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        return bound == 0 ? port : 0
+        return connected == 0
     }
 }

@@ -294,7 +294,25 @@ public final class NetworkControlTransport: ControlTransport, @unchecked Sendabl
     }
 
     public func start(advertising sighting: PeerSighting, handler: @escaping ControlHandler) async throws {
-        try await listen(advertising: sighting, handler: handler, peerToPeer: true, port: port)
+        // The port of an instance that just quit can refuse a new listener for a moment: insist
+        // before settling for a random one, which the other devices would not know.
+        if port != 0 {
+            for attempt in 0..<8 {
+                do {
+                    try await listen(advertising: sighting, handler: handler, peerToPeer: true, port: port)
+                    return
+                } catch {
+                    lock.lock()
+                    let failed = listener
+                    listener = nil
+                    lock.unlock()
+                    failed?.cancel()
+                    log("control listener on port \(port), attempt \(attempt + 1) failed: \(error)")
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+        }
+        try await listen(advertising: sighting, handler: handler, peerToPeer: true, port: 0)
     }
 
     /// Advertises and accepts on peer-to-peer Wi-Fi too, or not. Advertising there keeps the

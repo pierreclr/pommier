@@ -33,7 +33,7 @@ These steps change the Apple developer account, so they are done by its owner, o
 ## Before the first submission
 
 - [ ] The sandboxed Mac build forms an orchard with an iPad and serves a request (see "Verified" below).
-- [ ] Screenshots at the sizes the store asks for: Mac 2880 × 1800 (or 1280 × 800), iPad 13-inch 2064 × 2752 or 2752 × 2064. `UI/Screenshots/` holds preview renders, not store sizes.
+- [x] Screenshots at the sizes the store asks for, in `docs/release/screenshots/`: three for the Mac (2560 × 1600, cut from one real capture of the window content) and two for the iPad (13-inch format made from real captures of an 11-inch iPad Air). All show a real three-device orchard.
 - [ ] The repository is public, so the support and marketing links work.
 - [ ] A privacy policy page (one is required even when nothing is collected). A `PRIVACY.md` in the repository is enough.
 - [ ] The model's licence is stated in the README.
