@@ -253,12 +253,25 @@ final class ServerTests: XCTestCase {
             XCTAssertEqual(response.json?["error"]?["type"], "invalid_request_error")
         }
         let accepted = try await postJSON(port: port, path: "/v1/chat/completions",
-                                          #"{"messages":[{"role":"user","content":"Hi"}],"temperature":0.7,"top_p":1,"seed":4,"n":1,"user":"u"}"#)
+                                          #"{"messages":[{"role":"user","content":"Hi"}],"temperature":0.7,"top_p":1,"seed":4,"n":1,"user":"u","repetition_penalty":1.1}"#)
         XCTAssertEqual(accepted.status, 200)
-        XCTAssertEqual(accepted.headers["x-pommier-ignored"], "temperature")
+        XCTAssertEqual(accepted.headers["x-pommier-ignored"], "repetition_penalty")
         let greedy = try await postJSON(port: port, path: "/v1/chat/completions",
                                         #"{"messages":[{"role":"user","content":"Hi"}],"temperature":0}"#)
         XCTAssertNil(greedy.headers["x-pommier-ignored"])
+        let tooHot = try await postJSON(port: port, path: "/v1/chat/completions",
+                                        #"{"messages":[{"role":"user","content":"Hi"}],"temperature":9}"#)
+        XCTAssertEqual(tooHot.status, 400)
+        XCTAssertEqual(tooHot.json?["error"]?["param"]?.stringValue, "temperature")
+    }
+
+    func testSamplingParametersReachTheGenerator() throws {
+        let defaults = Sampling(temperature: 0.7, topP: 0.8, topK: 20)
+        let body = try RequestParsing.parseBody(Data(#"{"temperature":0.2,"top_k":0,"seed":-1}"#.utf8))
+        let chosen = try RequestParsing.sampling(body, prefix: "").resolved(defaults: defaults)
+        XCTAssertEqual(chosen, Sampling(temperature: 0.2, topP: 0.8, topK: .max, seed: .max))
+        let none = try RequestParsing.sampling(try RequestParsing.parseBody(Data("{}".utf8)), prefix: "")
+        XCTAssertEqual(none.resolved(defaults: defaults), defaults)
     }
 
     func testGeneratorFailureMidStream() async throws {

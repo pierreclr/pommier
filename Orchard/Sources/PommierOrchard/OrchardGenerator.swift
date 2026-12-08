@@ -1,6 +1,7 @@
 import Foundation
 import PommierAPI
 import PommierCore
+import PommierMesh
 
 /// Why the orchard cannot generate right now.
 public struct OrchardUnavailable: Error, CustomStringConvertible, LocalizedError {
@@ -26,7 +27,8 @@ public struct GenerationOutcome: Sendable {
 }
 
 /// The API server's generator: runs requests through the orchard's pipeline, one at a time
-/// (the server serializes them), greedy, and stops promptly when the client goes away.
+/// (the server serializes them), drawing each token among the last stage's candidates as the
+/// request's sampling says, and stops promptly when the client goes away.
 public final class OrchardGenerator: TextGenerating, @unchecked Sendable {
     /// The session to use now, or the reason there is none (paused, stopped).
     private let session: @Sendable () async -> Result<ServingSession, OrchardUnavailable>
@@ -70,7 +72,11 @@ public final class OrchardGenerator: TextGenerating, @unchecked Sendable {
         let prompt = request.promptTokenIDs.map { Int32(clamping: $0) }
         let stops = Set(request.stopTokenIDs.map { Int32(clamping: $0) })
         let started = DispatchTime.now().uptimeNanoseconds
-        let (first, _, promptTokens) = try await session.read(prompt: prompt, images: request.images.map(\.data))
+        var sampler = TokenSampler(options: SamplingOptions(
+            temperature: request.sampling.temperature, topK: request.sampling.topK, topP: request.sampling.topP,
+            presencePenalty: request.sampling.presencePenalty, seed: request.sampling.seed))
+        let (likeliest, firstStep, promptTokens) = try await session.read(prompt: prompt, images: request.images.map(\.data))
+        let first = sampler.pick(candidates: firstStep.candidates, fallback: likeliest)
         let promptSeconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
 
         var current = first
@@ -104,7 +110,7 @@ public final class OrchardGenerator: TextGenerating, @unchecked Sendable {
                 compute[timing.device, default: 0] += timing.microseconds
             }
             network.append(Double(step.networkMicroseconds) / 1000)
-            current = step.token
+            current = sampler.pick(candidates: step.candidates, fallback: step.token)
             if steps % 16 == 0 { continuation.yield(.measurements(measurements())) }
         }
         continuation.yield(.measurements(measurements()))

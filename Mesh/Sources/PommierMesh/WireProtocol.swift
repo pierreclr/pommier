@@ -15,14 +15,16 @@ import PommierCore
 //
 // A `forward` may carry the tokens' (t, h, w) rotary positions: a prompt holding an image places
 // its image tokens on a 2D grid, so every stage with attention layers needs them. Version 2 added
-// them; text-only forwards are encoded as in version 1.
+// them; text-only forwards are encoded as in version 1. Version 3 added the candidates of a
+// `result`: the most likely next tokens with their scores, best first, so that the origin can
+// draw one (sampling) instead of always taking the first.
 //   last stage → origin (return channel): `result`, `resetDone`, `probeResult`
 //   any stage → its upstream            : `error` (relayed up to the origin)
 //   either way on any link              : `ping` / `pong`
 
 public enum WireProtocol {
     /// Version of this protocol. A peer with another version is refused at handshake.
-    public static let version: UInt16 = 2
+    public static let version: UInt16 = 3
     /// "PMSH": first bytes of every hello, to reject a stranger speaking another protocol.
     public static let magic: [UInt8] = [0x50, 0x4D, 0x53, 0x48]
 }
@@ -44,6 +46,17 @@ public struct WireLimits: Hashable, Sendable {
 public enum StateDType: UInt8, Hashable, Codable, Sendable {
     case float16 = 0, bfloat16 = 1, float32 = 2
     public var byteSize: Int { self == .float32 ? 4 : 2 }
+}
+
+/// One possible next token and its score (the model's logit) at the last stage.
+public struct TokenCandidate: Hashable, Sendable {
+    public var id: Int32
+    public var logit: Float
+
+    public init(id: Int32, logit: Float) {
+        self.id = id
+        self.logit = logit
+    }
 }
 
 /// Hidden state of a batch of tokens: `rows × width` values, raw bytes.
@@ -238,7 +251,9 @@ public enum WireMessage: Hashable, Sendable {
     case resetDone(requestID: UInt32)
     /// `positions`: `nil`, or three values (t, h, w) per id, row by row.
     case forward(requestID: UInt32, ids: [Int32], positions: [Int32]?, state: StageState?, timings: [StageTiming])
-    case result(requestID: UInt32, token: Int32, timings: [StageTiming])
+    /// `token` is the most likely next token; `candidates` holds it and the next most likely
+    /// ones, best first (empty from a stage that only knows its best token).
+    case result(requestID: UInt32, token: Int32, candidates: [TokenCandidate], timings: [StageTiming])
     case ping(nonce: UInt64)
     case pong(nonce: UInt64)
     case error(requestID: UInt32, code: WireErrorCode, device: DeviceID, message: String)
@@ -466,10 +481,16 @@ public enum WireCodec {
             }
             for position in positions ?? [] { w.i32(position) }
             try encodeTimings(timings, into: &w, limits: limits)
-        case .result(let id, let token, let timings):
+        case .result(let id, let token, let candidates, let timings):
             w.u32(id)
             w.i32(token)
             try encodeTimings(timings, into: &w, limits: limits)
+            guard candidates.count <= Int(UInt16.max) else { throw WireError.tooManyItems(candidates.count) }
+            w.u16(UInt16(candidates.count))
+            for candidate in candidates {
+                w.i32(candidate.id)
+                w.u32(candidate.logit.bitPattern)
+            }
         case .ping(let nonce), .pong(let nonce):
             w.u64(nonce)
         case .error(let id, let code, let device, let text):
@@ -538,7 +559,15 @@ public enum WireCodec {
         case 6:
             let id = try r.u32()
             let token = try r.i32()
-            message = .result(requestID: id, token: token, timings: try decodeTimings(&r, limits: limits))
+            let timings = try decodeTimings(&r, limits: limits)
+            let count = Int(try r.u16())
+            var candidates: [TokenCandidate] = []
+            for _ in 0..<count {
+                // Each read checks the bytes present: a false count ends in `truncated`.
+                let id = try r.i32()
+                candidates.append(TokenCandidate(id: id, logit: Float(bitPattern: try r.u32())))
+            }
+            message = .result(requestID: id, token: token, candidates: candidates, timings: timings)
         case 7: message = .ping(nonce: try r.u64())
         case 8: message = .pong(nonce: try r.u64())
         case 9:

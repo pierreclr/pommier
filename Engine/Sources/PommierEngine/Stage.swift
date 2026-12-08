@@ -407,6 +407,34 @@ public final class Stage {
         return top.asArray(Int32.self)
     }
 
+    /// Last stage: runs the layers, then returns the `count` most likely tokens with their
+    /// scores (logits), best first, for the origin to draw one.
+    public func forwardToCandidates(
+        ids: [Int32], streams: Data, width: Int, dtype: DType, positions: [Int32]? = nil,
+        count: Int
+    ) throws -> (ids: [Int32], logits: [Float]) {
+        streamWidth = width
+        streamDType = dtype
+        let expected = ids.count * width * dtype.size
+        guard streams.count == expected else {
+            throw StageError.badStreams(expected: expected, got: streams.count)
+        }
+        let input = MLXArray(streams, [1, ids.count, width], dtype: dtype)
+        let output = try run(ids: ids, input: input, positions: positions)
+        let logits: MLXArray
+        switch model {
+        case .text(let text): logits = text.stageLogits(streams: output).reshaped(-1)
+        case .multimodal(let multimodal, _, _, _):
+            logits = multimodal.stageLogits(streams: output).reshaped(-1)
+        }
+        let scores = logits.asType(.float32)
+        let order = argSort(-scores)[0 ..< min(count, scores.dim(0))]
+        let best = scores[order]
+        let top = order.asType(.int32)
+        eval(top, best, cache)
+        return (top.asArray(Int32.self), best.asArray(Float.self))
+    }
+
     /// Code of the state's number type, as it travels on the wire.
     public static func code(of dtype: DType) -> UInt8 {
         switch dtype {

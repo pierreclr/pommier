@@ -23,7 +23,8 @@ final class WireProtocolTests: XCTestCase {
         .forward(requestID: 11, ids: [7, 248_056], positions: [3, 3, 3, 4, 5, -6], state: nil, timings: []),
         .forward(requestID: 12, ids: [8], positions: [9, 9, 9], state: StageState(width: 1, dtype: .float32, bytes: Data(0..<4)),
                  timings: [StageTiming(device: DeviceID("origin-desk"), layers: 0..<3, computeMicroseconds: 1)]),
-        .result(requestID: 10, token: 42, timings: [
+        .result(requestID: 11, token: 7, candidates: [], timings: []),
+        .result(requestID: 10, token: 42, candidates: [TokenCandidate(id: 42, logit: 12.5), TokenCandidate(id: -3, logit: -0.25)], timings: [
             StageTiming(device: DeviceID("node-a"), layers: 0..<23, computeMicroseconds: 22_000),
             StageTiming(device: DeviceID("node-b"), layers: 23..<40, computeMicroseconds: 21_000),
         ]),

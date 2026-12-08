@@ -417,6 +417,7 @@ public final class PommierServer: @unchecked Sendable {
             // The template keeps message order, so this is the order of the placeholders.
             images: plan.messages.flatMap(\.images),
             maxTokens: try budget(promptTokens: ids.count, requested: plan.maxTokens),
+            sampling: plan.sampling.resolved(defaults: configuration.defaultSampling),
             stopSequences: plan.stop,
             startsInReasoning: template.outputStartsInReasoning(options: plan.options),
             reasoningEndMarker: template.reasoningEndMarker,

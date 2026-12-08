@@ -75,6 +75,10 @@ public struct ServerConfiguration: Sendable {
     public var model: ModelDescriptor
     /// Generated tokens when the request sets no limit.
     public var defaultMaxTokens = 4096
+    /// How tokens are drawn when the request does not say: what Qwen recommends for this model
+    /// family. A request's `temperature`, `top_p`, `top_k`, `presence_penalty` and `seed` each
+    /// replace the matching value.
+    public var defaultSampling = Sampling(temperature: 0.7, topP: 0.8, topK: 20, presencePenalty: 0)
 
     /// When set, every API request must carry `Authorization: Bearer <apiKey>`.
     /// When `nil`, no key is required and any key is accepted.

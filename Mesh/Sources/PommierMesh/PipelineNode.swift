@@ -389,12 +389,24 @@ public final class PipelineNode: @unchecked Sendable {
                 } catch {
                     markBroken(session, detail: "sending to it failed: \(error)")
                 }
-            case .token(let token):
+            case .token, .candidates:
                 guard session.next == nil else {
                     fail(id, .protocolViolation, me, "a middle stage produced a token")
                     return
                 }
-                session.replyConnection.sendQuietly(.result(requestID: id, token: token, timings: timings))
+                var candidates: [TokenCandidate] = []
+                var token: Int32 = 0
+                if case .token(let only) = output { token = only }
+                if case .candidates(let list) = output {
+                    guard let best = list.first else {
+                        fail(id, .runnerFailed, me, "layers \(slice.layers): no candidate token")
+                        return
+                    }
+                    token = best.id
+                    candidates = list
+                }
+                session.replyConnection.sendQuietly(
+                    .result(requestID: id, token: token, candidates: candidates, timings: timings))
             }
         case .reset(let id):
             do {

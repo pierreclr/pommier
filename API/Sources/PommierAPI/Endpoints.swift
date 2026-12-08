@@ -220,6 +220,7 @@ extension PommierServer {
         let job = CompletionJob(
             promptTokenIDs: ids,
             maxTokens: try budget(promptTokens: ids.count, requested: plan.maxTokens),
+            sampling: plan.sampling.resolved(defaults: configuration.defaultSampling),
             stopSequences: plan.stop,
             startsInReasoning: false,
             reasoningEndMarker: template.reasoningEndMarker,

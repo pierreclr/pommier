@@ -29,13 +29,29 @@ import Foundation
 // | response_format other than "text"           | rejected (400): output cannot be constrained yet    |
 // | logit_bias (non-empty)                      | rejected (400)                                      |
 // | modalities other than ["text"], audio       | rejected (400)                                      |
-// | temperature, top_p, top_k, min_p,           | ignored: decoding is greedy. Values other than the  |
-// |   presence_penalty, frequency_penalty,      |   greedy-equivalent default are listed in the       |
-// |   repetition_penalty                        |   `X-Pommier-Ignored` response header               |
-// | seed                                        | ignored (greedy decoding is deterministic anyway)   |
+// | temperature, top_p, top_k,                  | honoured; without them the server's defaults apply  |
+// |   presence_penalty, seed                    |   (`ServerConfiguration.defaultSampling`).          |
+// |                                             |   temperature 0 always takes the most likely token  |
+// | min_p, frequency_penalty,                   | ignored. Values other than the neutral default are  |
+// |   repetition_penalty                        |   listed in the `X-Pommier-Ignored` response header |
 // | model                                       | ignored: one model is served; responses name it     |
 // | user, metadata, store, service_tier,        | ignored                                             |
 // |   parallel_tool_calls, prediction, others   |                                                     |
+
+/// The sampling parameters a request set; the others come from the server's defaults.
+struct SamplingRequest: Equatable {
+    var temperature: Double?
+    var topP: Double?
+    var topK: Int?
+    var presencePenalty: Double?
+    var seed: UInt64?
+
+    func resolved(defaults: Sampling) -> Sampling {
+        Sampling(
+            temperature: temperature ?? defaults.temperature, topP: topP ?? defaults.topP, topK: topK ?? defaults.topK,
+            presencePenalty: presencePenalty ?? defaults.presencePenalty, seed: seed ?? defaults.seed)
+    }
+}
 
 /// A validated request, whatever its wire format.
 struct ChatPlan {
@@ -47,7 +63,8 @@ struct ChatPlan {
     var includeUsage: Bool
     var maxTokens: Int?
     var stop: [String]
-    /// Sampling parameters that were set but cannot be honoured (greedy decoding).
+    var sampling = SamplingRequest()
+    /// Sampling parameters that were set but are not honoured.
     var ignored: [String]
 }
 
@@ -58,6 +75,7 @@ struct CompletionPlan {
     var includeUsage: Bool
     var maxTokens: Int?
     var stop: [String]
+    var sampling = SamplingRequest()
     var ignored: [String]
 }
 
@@ -140,6 +158,7 @@ enum RequestParsing {
             includeUsage: includeUsage,
             maxTokens: maxTokens,
             stop: stop,
+            sampling: try sampling(body, prefix: ""),
             ignored: ignoredSampling(body)
         )
     }
@@ -354,6 +373,7 @@ enum RequestParsing {
             includeUsage: includeUsage,
             maxTokens: try tokenLimit(body, keys: ["max_tokens"]),
             stop: try stopSequences(body["stop"], param: "stop"),
+            sampling: try sampling(body, prefix: ""),
             ignored: ignoredSampling(body)
         )
     }
@@ -449,6 +469,7 @@ enum RequestParsing {
             includeUsage: false,
             maxTokens: maxTokens,
             stop: try stopSequences(options?["stop"], param: "options.stop"),
+            sampling: try options.map { try sampling($0, prefix: "options.") } ?? SamplingRequest(),
             ignored: options.map(ignoredSampling) ?? []
         )
     }
@@ -541,17 +562,43 @@ enum RequestParsing {
         return flag
     }
 
-    /// Sampling parameters set to something other than their greedy-equivalent value.
+    /// The sampling parameters of a request, checked.
+    static func sampling(_ body: JSONValue, prefix: String) throws -> SamplingRequest {
+        func number(_ name: String, _ range: ClosedRange<Double>) throws -> Double? {
+            guard let value = body[name], !value.isNull else { return nil }
+            guard let number = value.doubleValue, range.contains(number) else {
+                throw APIError.invalidRequest(
+                    "'\(prefix)\(name)' must be a number between \(range.lowerBound) and \(range.upperBound).",
+                    param: prefix + name)
+            }
+            return number
+        }
+        func integer(_ name: String, atLeast minimum: Int) throws -> Int? {
+            guard let value = body[name], !value.isNull else { return nil }
+            guard let number = value.intValue, number >= minimum else {
+                throw APIError.invalidRequest("'\(prefix)\(name)' must be an integer of at least \(minimum).", param: prefix + name)
+            }
+            return number
+        }
+        var request = SamplingRequest()
+        request.temperature = try number("temperature", 0...2)
+        request.topP = try number("top_p", 0...1)
+        // Ollama's 0 and OpenAI-style clients' 0 both mean "no limit": the candidates sent back.
+        if let k = try integer("top_k", atLeast: 0) { request.topK = k == 0 ? Int.max : k }
+        request.presencePenalty = try number("presence_penalty", -2...2)
+        if let seed = try integer("seed", atLeast: Int.min) { request.seed = UInt64(bitPattern: Int64(seed)) }
+        if request.topP == 0 { request.topP = nil; request.temperature = 0 }  // nothing but the best token
+        return request
+    }
+
+    /// Sampling parameters that are not honoured, set to something other than their neutral value.
     static func ignoredSampling(_ body: JSONValue) -> [String] {
-        let neutral: [(String, Double?)] = [
-            ("temperature", 0), ("top_p", 1), ("top_k", nil), ("min_p", 0),
-            ("presence_penalty", 0), ("frequency_penalty", 0), ("repetition_penalty", 1), ("repeat_penalty", 1),
+        let neutral: [(String, Double)] = [
+            ("min_p", 0), ("frequency_penalty", 0), ("repetition_penalty", 1), ("repeat_penalty", 1),
         ]
         return neutral.compactMap { name, neutralValue in
             guard let value = body[name], !value.isNull else { return nil }
-            if name == "top_k", let k = value.intValue, k <= 1 { return nil }
-            if let neutralValue, value.doubleValue == neutralValue { return nil }
-            return name
+            return value.doubleValue == neutralValue ? nil : name
         }
     }
 }

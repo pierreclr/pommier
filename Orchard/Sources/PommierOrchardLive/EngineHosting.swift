@@ -209,7 +209,7 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
             count = prepared.ids.count
         }
         let step = ServingStep(
-            token: token, timings: reading.computeMicroseconds.map { (device: $0.device, microseconds: $0.micros) },
+            token: token, candidates: reading.candidates, timings: reading.computeMicroseconds.map { (device: $0.device, microseconds: $0.micros) },
             roundTripMicroseconds: UInt64(reading.seconds * 1e6), networkMicroseconds: reading.networkMicroseconds)
         return (token, step, count)
     }
@@ -217,7 +217,7 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
     func step(_ token: Int32) async throws -> ServingStep {
         let step = try await session.origin.step(ids: [token])
         return ServingStep(
-            token: step.token, timings: step.timings.map { (device: $0.device, microseconds: $0.computeMicroseconds) },
+            token: step.token, candidates: step.candidates, timings: step.timings.map { (device: $0.device, microseconds: $0.computeMicroseconds) },
             roundTripMicroseconds: step.roundTripMicroseconds, networkMicroseconds: step.networkMicroseconds)
     }
 

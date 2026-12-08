@@ -12,6 +12,7 @@ struct CompletionJob: Sendable {
     var promptTokenIDs: [Int]
     var images: [PromptImage] = []
     var maxTokens: Int
+    var sampling: Sampling = .greedy
     var stopSequences: [String]
     var startsInReasoning: Bool
     var reasoningEndMarker: String
@@ -54,7 +55,8 @@ struct CompletionEngine {
     ) async throws -> CompletionOutcome {
         let stopIDs = tokenizer.stopTokenIDs
         let stream = generator.generate(
-            GenerationRequest(promptTokenIDs: job.promptTokenIDs, maxTokens: job.maxTokens, stopTokenIDs: stopIDs, images: job.images)
+            GenerationRequest(promptTokenIDs: job.promptTokenIDs, maxTokens: job.maxTokens, stopTokenIDs: stopIDs, images: job.images,
+                              sampling: job.sampling)
         )
 
         var decoder = IncrementalDecoder()

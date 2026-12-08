@@ -4,7 +4,11 @@ import PommierCore
 
 /// Result of one pass through the pipeline.
 public struct PipelineStep: Hashable, Sendable {
+    /// The most likely next token.
     public var token: Int32
+    /// It and the next most likely ones with their scores, best first; empty when the last
+    /// stage only reports its best token.
+    public var candidates: [TokenCandidate] = []
     /// Compute time of every stage, in pipeline order (the origin's local stage included).
     public var timings: [StageTiming]
     /// Wall-clock time of the whole pass, seen from the origin.
@@ -387,11 +391,18 @@ public final class PipelineOrigin: @unchecked Sendable {
             let (output, micros) = try await hosted.forward(ids: ids, positions: positions, state: nil)
             timings.append(StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros))
             switch output {
-            case .token(let token):
+            case .token, .candidates:
                 guard firstConnection == nil else {
                     throw MeshError.protocolViolation("the local stage returned a token but remote stages follow")
                 }
-                return PipelineStep(token: token, timings: timings,
+                var token: Int32 = 0
+                var candidates: [TokenCandidate] = []
+                if case .token(let only) = output { token = only }
+                if case .candidates(let list) = output, let best = list.first {
+                    token = best.id
+                    candidates = list
+                }
+                return PipelineStep(token: token, candidates: candidates, timings: timings,
                                     roundTripMicroseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
             case .state(let s):
                 state = s
@@ -406,11 +417,14 @@ public final class PipelineOrigin: @unchecked Sendable {
             closeConnections()
             throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
         }
-        let (token, allTimings) = try await awaitReply(mailbox, requestID: requestID) { message -> (Int32, [StageTiming])? in
-            if case .result(let id, let token, let timings) = message, id == requestID { return (token, timings) }
+        let (token, candidates, allTimings) = try await awaitReply(mailbox, requestID: requestID) {
+            message -> (Int32, [TokenCandidate], [StageTiming])? in
+            if case .result(let id, let token, let candidates, let timings) = message, id == requestID {
+                return (token, candidates, timings)
+            }
             return nil
         }
-        return PipelineStep(token: token, timings: allTimings,
+        return PipelineStep(token: token, candidates: candidates, timings: allTimings,
                             roundTripMicroseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
     }
 

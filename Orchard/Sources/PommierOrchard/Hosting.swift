@@ -44,14 +44,21 @@ public protocol StageHosting: AnyObject, Sendable {
 
 /// One step of a generation as the serving session measured it.
 public struct ServingStep: Sendable {
+    /// The most likely next token.
     public var token: Int32
+    /// It and the next most likely ones with their scores, best first (may be empty).
+    public var candidates: [TokenCandidate]
     /// Compute per stage, in pipeline order.
     public var timings: [(device: DeviceID, microseconds: UInt64)]
     public var roundTripMicroseconds: UInt64
     public var networkMicroseconds: UInt64
 
-    public init(token: Int32, timings: [(device: DeviceID, microseconds: UInt64)], roundTripMicroseconds: UInt64, networkMicroseconds: UInt64) {
+    public init(
+        token: Int32, candidates: [TokenCandidate] = [], timings: [(device: DeviceID, microseconds: UInt64)],
+        roundTripMicroseconds: UInt64, networkMicroseconds: UInt64
+    ) {
         self.token = token
+        self.candidates = candidates
         self.timings = timings
         self.roundTripMicroseconds = roundTripMicroseconds
         self.networkMicroseconds = networkMicroseconds
@@ -67,7 +74,7 @@ public protocol ServingSession: AnyObject, Sendable {
     /// (Re)opens the pipeline along `route`. The local slice stays loaded.
     func connect(route: [RouteHop]) async throws
     func disconnect()
-    /// Reads the prompt (from a fresh conversation, in chunks); returns the next token. With
+    /// Reads the prompt (from a fresh conversation, in chunks); returns the most likely next token. With
     /// images, the prompt holds one placeholder per image, expanded by the origin.
     func read(prompt: [Int32], images: [Data]) async throws -> (token: Int32, step: ServingStep, promptTokens: Int)
     /// One generation step.

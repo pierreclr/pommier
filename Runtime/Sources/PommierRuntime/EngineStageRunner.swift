@@ -193,15 +193,16 @@ public final class EngineStageRunner: StageRunner {
             return .state(try outgoing(bytes))
         case .last:
             let incoming = try requireState(state, rows: ids.count)
-            var token: Int32 = 0
-            // Only the last chunk's token matters: it follows the last row.
+            var candidates: [TokenCandidate] = []
+            // Only the last chunk's candidates matter: they follow the last row.
             for range in chunks(ids.count) {
-                let top = try stage.forwardToTokens(
+                let top = try stage.forwardToCandidates(
                     ids: Array(ids[range]), streams: rows(incoming, range), width: incoming.width,
-                    dtype: Stage.dtype(code: incoming.dtype.rawValue), positions: positionRows(range))
-                token = top[0]
+                    dtype: Stage.dtype(code: incoming.dtype.rawValue), positions: positionRows(range),
+                    count: TokenSampler.candidateCount)
+                candidates = zip(top.ids, top.logits).map { TokenCandidate(id: $0, logit: $1) }
             }
-            return .token(token)
+            return .candidates(candidates)
         }
     }
 

@@ -22,8 +22,10 @@ public struct StageSlice: Hashable, Sendable {
 public enum StageOutput: Hashable, Sendable {
     /// State for the next stage.
     case state(StageState)
-    /// The last stage's chosen token.
+    /// The last stage's most likely token.
     case token(Int32)
+    /// The last stage's most likely tokens with their scores, best first (never empty).
+    case candidates([TokenCandidate])
 }
 
 /// The computation of one slice. Implemented by the engine (MLX) and by fakes in tests.

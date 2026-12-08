@@ -71,6 +71,30 @@ public struct PromptImage: Sendable, Equatable {
 /// the real prompt length in `GenerationMeasurements.promptTokens`. The server's context check
 /// only counts the unexpanded prompt: the generator must fail the stream if the expanded one
 /// does not fit.
+/// How the generator draws each token among the most likely ones.
+public struct Sampling: Sendable, Equatable {
+    /// 0: always the most likely token (the same answer every time). 1: the model's own odds.
+    public var temperature: Double
+    /// Only the most likely tokens whose probabilities add up to `topP` are considered.
+    public var topP: Double
+    /// Only the `topK` most likely tokens are considered.
+    public var topK: Int
+    /// Lowers the score of tokens already used in the answer.
+    public var presencePenalty: Double
+    /// With a seed, the same request gives the same answer.
+    public var seed: UInt64?
+
+    public init(temperature: Double, topP: Double = 1, topK: Int = 1, presencePenalty: Double = 0, seed: UInt64? = nil) {
+        self.temperature = temperature
+        self.topP = topP
+        self.topK = topK
+        self.presencePenalty = presencePenalty
+        self.seed = seed
+    }
+
+    public static let greedy = Sampling(temperature: 0)
+}
+
 public struct GenerationRequest: Sendable, Equatable {
     /// Token ids of the full prompt. The generator reads them all, then generates.
     public var promptTokenIDs: [Int]
@@ -81,8 +105,14 @@ public struct GenerationRequest: Sendable, Equatable {
     public var stopTokenIDs: Set<Int>
     /// Images of the prompt, in prompt order (one `<|image_pad|>` each in `promptTokenIDs`).
     public var images: [PromptImage]
+    /// How to draw each token.
+    public var sampling: Sampling
 
-    public init(promptTokenIDs: [Int], maxTokens: Int, stopTokenIDs: Set<Int>, images: [PromptImage] = []) {
+    public init(
+        promptTokenIDs: [Int], maxTokens: Int, stopTokenIDs: Set<Int>, images: [PromptImage] = [],
+        sampling: Sampling = .greedy
+    ) {
+        self.sampling = sampling
         self.promptTokenIDs = promptTokenIDs
         self.maxTokens = maxTokens
         self.stopTokenIDs = stopTokenIDs
@@ -144,7 +174,7 @@ public enum GenerationEvent: Sendable, Equatable {
 ///
 /// Contract:
 /// - `generate` returns at once; work happens while the stream is consumed.
-/// - Tokens are yielded one by one, greedy decoding.
+/// - Tokens are yielded one by one, drawn as `GenerationRequest.sampling` says.
 /// - The server consumes one stream at a time; it never calls `generate` again before the
 ///   previous stream has ended or been dropped.
 /// - Cancellation: when the server stops early (stop sequence, client gone), it stops iterating

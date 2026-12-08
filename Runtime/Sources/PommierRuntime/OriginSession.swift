@@ -10,6 +10,8 @@ public struct PromptReading: Sendable {
     /// Compute per stage, summed over the chunks, in pipeline order.
     public var computeMicroseconds: [(device: DeviceID, layers: Range<Int>, micros: UInt64)]
     public var networkMicroseconds: UInt64
+    /// The most likely tokens after the prompt, best first (see `PipelineStep.candidates`).
+    public var candidates: [TokenCandidate] = []
 }
 
 /// What `OriginSession.generate` measured.
@@ -172,6 +174,7 @@ public final class OriginSession: @unchecked Sendable {
         }
         let started = DispatchTime.now().uptimeNanoseconds
         var token: Int32 = 0
+        var candidates: [TokenCandidate] = []
         var compute: [(DeviceID, Range<Int>, UInt64)] = []
         var network: UInt64 = 0
         let ranges = Chunking.ranges(count: prompt.count, size: chunkSize)
@@ -179,6 +182,7 @@ public final class OriginSession: @unchecked Sendable {
             let positions = images.map { Array($0.positions[(3 * range.lowerBound)..<(3 * range.upperBound)]) }
             let step = try await origin.step(ids: Array(prompt[range]), positions: positions)
             token = step.token
+            candidates = step.candidates
             network += step.networkMicroseconds
             for (index, timing) in step.timings.enumerated() {
                 if index < compute.count {
@@ -192,7 +196,7 @@ public final class OriginSession: @unchecked Sendable {
         return (token, PromptReading(
             seconds: seconds, chunks: ranges.count,
             computeMicroseconds: compute.map { (device: $0.0, layers: $0.1, micros: $0.2) },
-            networkMicroseconds: network))
+            networkMicroseconds: network, candidates: candidates))
     }
 
     /// Reads the prompt `readPasses` times (each from a fresh conversation; the first pass is
