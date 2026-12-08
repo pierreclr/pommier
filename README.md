@@ -6,7 +6,7 @@
 
 **Mettez en commun la mémoire de vos appareils Apple pour faire tourner un modèle de langage qu'aucun d'eux ne pourrait charger seul.**
 
-Un modèle de 35 milliards de paramètres demande environ 20 Go de mémoire. Un MacBook Air de 16 Go ne peut pas le charger. Un iPad de 12 Go non plus. Ensemble, si : Pommier découpe le modèle en tranches de couches, en confie une à chaque appareil, et fait passer le calcul d'un appareil à l'autre pour chaque jeton.
+Un modèle de 35 milliards de paramètres demande environ 20 Go de mémoire. Un MacBook Air de 16 Go ne peut pas le charger. Un iPad de 12 Go non plus. Ensemble, si : Pommier découpe le modèle en tranches de couches, en confie une à chaque appareil, et fait passer le calcul d'un appareil à l'autre pour chaque token.
 
 Pommier est une preuve de concept au service d'une IA locale et frugale : utiliser le matériel qu'on a déjà, garder ses données chez soi, ne rien télécharger d'inutile.
 
@@ -19,7 +19,7 @@ Pommier est une preuve de concept au service d'une IA locale et frugale : utilis
 </picture>
 </p>
 
-*L'app telle qu'elle tourne aujourd'hui, sur trois appareils : un MacBook Air M5, un iPad Air M4 relié par câble et un MacBook Air M3 en Wi-Fi. Capture réelle, 10,6 jetons par seconde mesurés sur la dernière réponse.*
+*L'app telle qu'elle tourne aujourd'hui, sur trois appareils : un MacBook Air M5, un iPad Air M4 relié par câble et un MacBook Air M3 en Wi-Fi. Capture réelle, 10,6 tokens par seconde mesurés sur la dernière réponse.*
 
 ## Pourquoi
 
@@ -37,7 +37,7 @@ Une organisation qui possède déjà un parc de machines récentes possède une 
 
 Une machine seule ne peut héberger un modèle comme celui-ci qu'en lui étant consacrée, ou en étant mise à genoux. Réparti sur plusieurs machines, chacune donne une part et reste utilisable. Aucun des trois appareils sur lesquels ce projet a été construit ne peut décemment contenir le modèle seul. Ensemble, si.
 
-**Ce que ce prototype démontre, et ce qu'il ne démontre pas.** Il démontre qu'un modèle modeste se répartit sur quelques machines sans amputer leur usage quotidien : chacune prête une part de sa mémoire et reste utilisable. C'est le point principal. Qwen 4 n'est qu'un exemple ; la même approche vise, à terme, des modèles bien plus gros, de ceux qui demandent plusieurs centaines de gigaoctets de mémoire et qu'aucune machine de bureau ne contient seule. Un parc mixte de quelques machines bien dotées pourrait en héberger un. Rien de cela n'est mesuré ici. Une réserve est déjà connue : chaque machine ajoutée ajoute un saut réseau par jeton, donc mieux vaut peu de machines, sauf sur un réseau très rapide.
+**Ce que ce prototype démontre, et ce qu'il ne démontre pas.** Il démontre qu'un modèle modeste se répartit sur quelques machines sans amputer leur usage quotidien : chacune prête une part de sa mémoire et reste utilisable. C'est le point principal. Qwen 4 n'est qu'un exemple ; la même approche vise, à terme, des modèles bien plus gros, de ceux qui demandent plusieurs centaines de gigaoctets de mémoire et qu'aucune machine de bureau ne contient seule. Un parc mixte de quelques machines bien dotées pourrait en héberger un. Rien de cela n'est mesuré ici. Une réserve est déjà connue : chaque machine ajoutée ajoute un saut réseau par token, donc mieux vaut peu de machines, sauf sur un réseau très rapide.
 
 C'est aussi un pari sur l'évolution du matériel. Les puces personnelles gagnent en puissance chaque année et sont de plus en plus conçues pour les réseaux de neurones. C'est grâce à l'open source et aux modèles ouverts qu'une IA réplicable, frugale et proche de ceux qui s'en servent devient possible ; ce projet y apporte une petite pierre.
 
@@ -53,50 +53,50 @@ C'est pourquoi la v0.1 est volontairement étroite : un modèle, trois types de 
 
 ## À quoi s'attendre
 
-Mesures sur de vrais appareils avec Qwen 4 35B-A3B, 4 bits, 40 couches. Vitesse de génération à chaud ; la lecture de la question est bien plus rapide (environ 167 jetons/s sur la paire Mac et iPad).
+Mesures sur de vrais appareils avec Qwen 4 35B-A3B, 4 bits, 40 couches. Vitesse de génération à chaud ; la lecture de la question est bien plus rapide (environ 167 tokens/s sur la paire Mac et iPad).
 
-| Parc | Liaison | Vitesse | Temps par jeton |
+| Parc | Liaison | Vitesse | Temps par token |
 |---|---|---|---|
-| MacBook Air M5 16 Go (23 couches) + iPad Air M4 12 Go (17 couches) | Câble USB-C | 19 à 30 jetons/s | Mac 22 à 25 ms, iPad 22 à 26 ms, réseau 1,1 ms |
-| Les mêmes Mac et iPad | Liaison directe sans fil, sans câble (celle d'AirDrop) | 13,5 à 15,2 jetons/s | Mac 21 à 24 ms, iPad 22 à 23 ms, réseau 23 à 27 ms |
-| MacBook Air M5 16 Go (23 couches) + MacBook Air M3 24 Go (17 couches) | Wi-Fi | 14,5 à 14,8 jetons/s | M5 24 à 26 ms, M3 26 à 27 ms, réseau 17 ms |
-| MacBook Air M5 16 Go (12 couches) + iPad Air M4 12 Go (11 couches) + MacBook Air M3 24 Go (17 couches) | Câble USB-C, puis Wi-Fi | 13,3 à 13,6 jetons/s | M5 15 ms, iPad 14 ms, M3 26 ms, câble 1,1 ms, Wi-Fi 18 à 19 ms |
+| MacBook Air M5 16 Go (23 couches) + iPad Air M4 12 Go (17 couches) | Câble USB-C | 19 à 30 tokens/s | Mac 22 à 25 ms, iPad 22 à 26 ms, réseau 1,1 ms |
+| Les mêmes Mac et iPad | Liaison directe sans fil, sans câble (celle d'AirDrop) | 13,5 à 15,2 tokens/s | Mac 21 à 24 ms, iPad 22 à 23 ms, réseau 23 à 27 ms |
+| MacBook Air M5 16 Go (23 couches) + MacBook Air M3 24 Go (17 couches) | Wi-Fi | 14,5 à 14,8 tokens/s | M5 24 à 26 ms, M3 26 à 27 ms, réseau 17 ms |
+| MacBook Air M5 16 Go (12 couches) + iPad Air M4 12 Go (11 couches) + MacBook Air M3 24 Go (17 couches) | Câble USB-C, puis Wi-Fi | 13,3 à 13,6 tokens/s | M5 15 ms, iPad 14 ms, M3 26 ms, câble 1,1 ms, Wi-Fi 18 à 19 ms |
 
 Les lignes ci-dessus ont été mesurées avec le moteur seul. Par l'app, de la découverte jusqu'à l'API locale, sur les trois mêmes appareils ne prêtant qu'une partie de leur mémoire (7 Go, 8,8 Go et 8 Go) :
 
-| Verger (app, de bout en bout) | Liaison | Vitesse | Temps par jeton |
+| Verger (app, de bout en bout) | Liaison | Vitesse | Temps par token |
 |---|---|---|---|
-| MacBook Air M5 (20 couches) + MacBook Air M3 (20 couches) | Wi-Fi | 13,8 jetons/s | non détaillé |
-| MacBook Air M5 (13 couches) + iPad Air M4 (17 couches) + MacBook Air M3 (10 couches) | Câble USB-C, puis Wi-Fi | 10,7 à 11,6 jetons/s | M5 26 ms, iPad 24 ms, M3 22 ms, réseau 10 ms en médiane, 74 ms au 95e centile |
-| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 jetons/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
+| MacBook Air M5 (20 couches) + MacBook Air M3 (20 couches) | Wi-Fi | 13,8 tokens/s | non détaillé |
+| MacBook Air M5 (13 couches) + iPad Air M4 (17 couches) + MacBook Air M3 (10 couches) | Câble USB-C, puis Wi-Fi | 10,7 à 11,6 tokens/s | M5 26 ms, iPad 24 ms, M3 22 ms, réseau 10 ms en médiane, 74 ms au 95e centile |
+| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 tokens/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
 
-Dans ce dernier verger, une capture d'écran de 1280 × 800 (1 036 jetons de contexte) a été lue en 7,3 s et son texte restitué correctement.
+Dans ce dernier verger, une capture d'écran de 1280 × 800 (1 036 tokens de contexte) a été lue en 7,3 s et son texte restitué correctement.
 
-Trois leçons de ces essais, toutes dans le code désormais : un appareil qui reçoit plus qu'il ne prête s'effondre (l'iPad mettait 127 ms par jeton avec 18 couches et 24 ms avec 17, donc le placement compte la mémoire d'exécution d'une part, pas seulement ses poids) ; le lien direct sans fil ne doit pas être mélangé à la borne Wi-Fi (le même trio tournait à 2,1–2,6 jetons/s quand un saut l'empruntait, avec un aller-retour Wi-Fi à 112 ms en moyenne pendant la génération) ; et rechercher ou s'annoncer en Wi-Fi pair-à-pair perturbe la radio (28 ms d'aller-retour moyen vers la borne avec des pointes à 357 ms, contre 3,4 ms une fois que l'app arrête les deux pendant qu'elle sert).
+Trois leçons de ces essais, toutes dans le code désormais : un appareil qui reçoit plus qu'il ne prête s'effondre (l'iPad mettait 127 ms par token avec 18 couches et 24 ms avec 17, donc le placement compte la mémoire d'exécution d'une part, pas seulement ses poids) ; le lien direct sans fil ne doit pas être mélangé à la borne Wi-Fi (le même trio tournait à 2,1–2,6 tokens/s quand un saut l'empruntait, avec un aller-retour Wi-Fi à 112 ms en moyenne pendant la génération) ; et rechercher ou s'annoncer en Wi-Fi pair-à-pair perturbe la radio (28 ms d'aller-retour moyen vers la borne avec des pointes à 357 ms, contre 3,4 ms une fois que l'app arrête les deux pendant qu'elle sert).
 
 Tous les chiffres, appareil par appareil, avec la méthode pour ajouter les vôtres : [`docs/measurements/`](docs/measurements/README.md) (en anglais).
 
 **Les liaisons rapides ne sont pas encore testées.** Le seul câble mesuré est un câble USB-C ordinaire entre un Mac et un iPad. Ni Thunderbolt entre deux Mac, ni Ethernet sur un commutateur n'ont été essayés : c'est pourtant là que l'approche devrait donner le meilleur d'elle-même.
 
-**Le réseau est la partie à améliorer.** Pommier fonctionne d'emblée sans câble : les appareils se trouvent et se parlent en direct, sans borne Wi-Fi. Ce saut sans fil coûte aujourd'hui 17 à 27 ms par jeton, contre environ 1 ms par câble : une paire sans fil tourne donc à peu près aux deux tiers de la vitesse d'une paire câblée. Pour les meilleures performances aujourd'hui, reliez les appareils directement (USB-C ou Thunderbolt) ou placez-les sur un réseau filaire rapide. Un transport sans fil plus rapide est le premier point de la feuille de route ; la v0.1 ne s'y attaque pas.
+**Le réseau est la partie à améliorer.** Pommier fonctionne d'emblée sans câble : les appareils se trouvent et se parlent en direct, sans borne Wi-Fi. Ce saut sans fil coûte aujourd'hui 17 à 27 ms par token, contre environ 1 ms par câble : une paire sans fil tourne donc à peu près aux deux tiers de la vitesse d'une paire câblée. Pour les meilleures performances aujourd'hui, reliez les appareils directement (USB-C ou Thunderbolt) ou placez-les sur un réseau filaire rapide. Un transport sans fil plus rapide est le premier point de la feuille de route ; la v0.1 ne s'y attaque pas.
 
 Mémoire occupée : 11,6 Go sur l'appareil qui héberge les 23 premières couches (plus une table de 11,5 Go qui reste sur le disque), 8,8 Go sur celui qui héberge les 17 dernières. À trois appareils la charge se répartit : 6,3 Go sur le M5 (12 couches), 6,0 Go sur l'iPad (11 couches), 8,8 Go sur le M3. Trois appareils vont ici moins vite que deux, parce que le troisième ajoute une liaison Wi-Fi et la puce la plus lente ; le gain, c'est la mémoire laissée libre sur chaque machine.
 
-**Soyons lucides sur la vitesse.** Une seule machine avec assez de mémoire et une puce plus rapide battra un parc de petites : des bancs indépendants donnent plus de 100 jetons/s à un M5 Max seul sur un modèle de cette taille. Pommier ne rend pas rapide un matériel modeste. Il lui permet de faire tourner un modèle qu'il ne pourrait pas faire tourner du tout.
+**Soyons lucides sur la vitesse.** Une seule machine avec assez de mémoire et une puce plus rapide battra un parc de petites : des bancs indépendants donnent plus de 100 tokens/s à un M5 Max seul sur un modèle de cette taille. Pommier ne rend pas rapide un matériel modeste. Il lui permet de faire tourner un modèle qu'il ne pourrait pas faire tourner du tout.
 
 Deux choses fixent la vitesse :
 
 1. **Le débit mémoire de chaque puce.** Le temps par couche le suit de près : 0,96 ms par couche à 153 Go/s (M5), 1,30 ms à 120 Go/s (M4), 1,55 ms à 100 Go/s (M3). Les appareils calculent l'un après l'autre, donc les temps s'additionnent ; un appareil lent ne coûte que pour les couches qu'il héberge.
-2. **La liaison entre appareils.** Seuls 16 Ko passent par jeton : le débit ne compte pas, la latence fait tout. Un simple câble de charge USB-C donne environ 1 ms par jeton ; le Wi-Fi en a donné 17 sur un bon réseau.
+2. **La liaison entre appareils.** Seuls 16 Ko passent par token : le débit ne compte pas, la latence fait tout. Un simple câble de charge USB-C donne environ 1 ms par token ; le Wi-Fi en a donné 17 sur un bon réseau.
 
 ## Comment ça marche
 
-<p align="center"><img src="docs/assets/how-it-works.svg" width="820" alt="Trois appareils en anneau : chacun fait tourner ses couches et transmet un état de 16 Ko au suivant ; le dernier renvoie le jeton suivant au premier."></p>
+<p align="center"><img src="docs/assets/how-it-works.svg" width="820" alt="Trois appareils en anneau : chacun fait tourner ses couches et transmet un état de 16 Ko au suivant ; le dernier renvoie le token suivant au premier."></p>
 
-- Le premier appareil transforme les jetons en un état et fait tourner ses couches.
+- Le premier appareil transforme les tokens en un état et fait tourner ses couches.
 - Chaque appareil suivant reçoit l'état, fait tourner ses couches et le transmet.
-- Le dernier choisit le jeton suivant et le renvoie au premier.
-- Chaque appareil garde sa part de la mémoire de conversation : seul l'état du nouveau jeton voyage.
+- Le dernier choisit le token suivant et le renvoie au premier.
+- Chaque appareil garde sa part de la mémoire de conversation : seul l'état du nouveau token voyage.
 
 Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque de calcul d'Apple pour ses puces.
 
@@ -113,9 +113,9 @@ Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque 
 |---|---|---|---|
 | Qwen 4 35B-A3B | 4 bits | environ 20 Go, plus 11,5 Go sur disque | Mesuré sur deux et trois appareils |
 
-**Un seul modèle, exprès.** La v0.1 ne prend en charge que ce modèle, pour n'avoir qu'une chose à maintenir en état de marche. Si l'approche tient pour lui, elle peut tenir pour d'autres. La lecture d'images fonctionne : l'appareil en tête de chaîne encode l'image (0,9 Go de mémoire en plus chez lui, environ 1 Go de plus pendant l'encodage) et le reste de la chaîne ne change pas. Une image de 640×480 coûte 300 jetons de question, une capture d'écran en Full HD environ 1 200. Sur un Mac de 16 Go qui héberge 23 couches, c'est à la limite : une image de 300 jetons est passée, une de 1 000 a manqué de mémoire ; donnez moins de couches à cet appareil quand vous utilisez des images.
+**Un seul modèle, exprès.** La v0.1 ne prend en charge que ce modèle, pour n'avoir qu'une chose à maintenir en état de marche. Si l'approche tient pour lui, elle peut tenir pour d'autres. La lecture d'images fonctionne : l'appareil en tête de chaîne encode l'image (0,9 Go de mémoire en plus chez lui, environ 1 Go de plus pendant l'encodage) et le reste de la chaîne ne change pas. Une image de 640×480 coûte 300 tokens de question, une capture d'écran en Full HD environ 1 200. Sur un Mac de 16 Go qui héberge 23 couches, c'est à la limite : une image de 300 tokens est passée, une de 1 000 a manqué de mémoire ; donnez moins de couches à cet appareil quand vous utilisez des images.
 
-Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une à une. Les modèles MoE (mixture of experts) dont les tables restent sur disque s'y prêtent le mieux, car peu de mémoire est sollicitée par jeton.
+Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une à une. Les modèles MoE (mixture of experts) dont les tables restent sur disque s'y prêtent le mieux, car peu de mémoire est sollicitée par token.
 
 ## Organisation du dépôt
 
@@ -137,9 +137,9 @@ Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une
 ## Limites connues
 
 - **Pas de chiffrement pour l'instant.** Un appareil ne rejoint le parc qu'après qu'on a accepté son « toc toc », mais les appareils se parlent ensuite en clair sur le réseau local, et l'identité d'un appareil est déclarée, pas prouvée. Les liaisons chiffrées et authentifiées par les outils du système d'Apple sont sur la feuille de route. D'ici là, à n'utiliser que sur un réseau de confiance.
-- **Les liaisons sans fil sont lentes et irrégulières.** Chaque saut sans fil ajoute 17 à 27 ms par jeton, surtout à cause de pointes de latence. Le montage le plus propre est filaire : tous les appareils en Ethernet sur un commutateur, ou en Thunderbolt entre Mac. Quelques Mac de bureau sur le commutateur d'une entreprise devraient rendre le coût du réseau négligeable (environ 1 ms par saut mesuré en USB-C ; Ethernet et Thunderbolt ne sont pas encore mesurés). Le gigabit suffit pour la génération ; un lien plus rapide ne sert qu'à la lecture de très longues questions, où environ 16 Ko par jeton de la question traversent chaque saut.
-- **Une demande à la fois.** Le jeton suivant est tiré au hasard parmi les plus probables (température 0,7, top-p 0,8, top-k 20, sauf si la demande fixe `temperature`, `top_p`, `top_k`, `presence_penalty` ou `seed`) : la même question ne reçoit donc pas toujours la même réponse ; `temperature: 0` ou un `seed` la rend reproductible.
-- **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de jetons.
+- **Les liaisons sans fil sont lentes et irrégulières.** Chaque saut sans fil ajoute 17 à 27 ms par token, surtout à cause de pointes de latence. Le montage le plus propre est filaire : tous les appareils en Ethernet sur un commutateur, ou en Thunderbolt entre Mac. Quelques Mac de bureau sur le commutateur d'une entreprise devraient rendre le coût du réseau négligeable (environ 1 ms par saut mesuré en USB-C ; Ethernet et Thunderbolt ne sont pas encore mesurés). Le gigabit suffit pour la génération ; un lien plus rapide ne sert qu'à la lecture de très longues questions, où environ 16 Ko par token de la question traversent chaque saut.
+- **Une demande à la fois.** Le token suivant est tiré au hasard parmi les plus probables (température 0,7, top-p 0,8, top-k 20, sauf si la demande fixe `temperature`, `top_p`, `top_k`, `presence_penalty` ou `seed`) : la même question ne reçoit donc pas toujours la même réponse ; `temperature: 0` ou un `seed` la rend reproductible.
+- **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de tokens.
 - **La première demande après le chargement paie une mise en route** de plusieurs secondes sur le premier appareil.
 - **Un appareil à court de mémoire cale.** Avec 23 couches sur un Mac de 16 Go, la mémoire libre tombe vers 10 % et une demande après une pause peut attendre plusieurs secondes.
 - **La prise en charge de Qwen 4 dépend d'une demande de fusion non intégrée** de `mlx-swift-lm`, plus un petit correctif dans `Engine/patches/`.
@@ -166,7 +166,7 @@ L'app iPad se compile depuis `App/Pommier.xcodeproj` (cible `PommierNode`) avec 
 
 **Essayer.** Ouvrez l'app sur deux appareils du même réseau, ou reliés par un câble USB-C. Sur l'un, cliquez « Frapper » à côté de l'autre ; acceptez sur l'autre. Puis « Installer » et « Démarrer » : chaque appareil télécharge sa part du modèle depuis Hugging Face, et l'app affiche l'adresse de l'API locale. Aucune version compilée n'est distribuée pour l'instant ; la publication sur l'App Store est en préparation (`docs/release/app-store.md`).
 
-**Discuter avec le parc.** Une fois le parc en service, une petite page de discussion permet de l'essayer et affiche sous chaque réponse le délai avant le premier jeton et le débit :
+**Discuter avec le parc.** Une fois le parc en service, une petite page de discussion permet de l'essayer et affiche sous chaque réponse le délai avant le premier token et le débit :
 
 ```sh
 python3 scripts/chat/server.py   # ouvre http://127.0.0.1:11480/

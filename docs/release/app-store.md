@@ -64,7 +64,7 @@ These steps change the Apple developer account, so they are done by its owner, o
 ```
 Pommier met en commun la mémoire de vos Mac et iPad à puce Apple pour faire tourner un modèle de langage qu'aucun d'eux ne peut charger seul.
 
-Le modèle est découpé en tranches de couches. Chaque appareil télécharge et héberge sa tranche, et le calcul passe d'un appareil à l'autre pour chaque jeton. Vos données restent chez vous.
+Le modèle est découpé en tranches de couches. Chaque appareil télécharge et héberge sa tranche, et le calcul passe d'un appareil à l'autre pour chaque token. Vos données restent chez vous.
 
 • Chaque appareil choisit combien de mémoire il prête, et reste utilisable.
 • Un appareil rejoint le parc en « frappant à la porte » : vous acceptez ou refusez.

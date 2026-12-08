@@ -42,7 +42,7 @@ final class FormattingTests: XCTestCase {
         L10n.languageOverride = "fr"
         XCTAssertEqual(Format.memory(23 * GiB / 2), "11,5 Go")
         XCTAssertEqual(Format.disk(20_180_000_000), "20,2 Go")
-        XCTAssertEqual(Format.tokensPerSecond(25.44), "25,4 jetons/s")
+        XCTAssertEqual(Format.tokensPerSecond(25.44), "25,4 tokens/s")
         XCTAssertEqual(Format.layers(0..<23), "Couches 0 à 22")
     }
 

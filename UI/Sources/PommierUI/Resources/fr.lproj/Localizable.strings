@@ -15,7 +15,7 @@
 "%@ GB" = "%@ Go";
 "%@ MB" = "%@ Mo";
 "%@ KB" = "%@ ko";
-"%@ tokens/s" = "%@ jetons/s";
+"%@ tokens/s" = "%@ tokens/s";
 "%@ ms" = "%@ ms";
 "Layer %@" = "Couche %@";
 "Layers %@ to %@" = "Couches %@ à %@";
@@ -53,7 +53,7 @@
 "Idle" = "Au repos";
 "Downloading its part · %@" = "Télécharge sa part · %@";
 "Loading into memory · %@" = "Chargement en mémoire · %@";
-"Computing · %@ per token" = "Calcule · %@ par jeton";
+"Computing · %@ per token" = "Calcule · %@ par token";
 "Stopped: %@" = "Arrêté : %@";
 "This device" = "Cet appareil";
 "Cable" = "Câble";
@@ -136,7 +136,7 @@
 "Copy command" = "Copier la commande";
 "Devices" = "Appareils";
 "%@ lent %@" = "%@ prêtés %@";
-"Each token passes through these devices from top to bottom, each one computing its own layers." = "Chaque jeton traverse ces appareils de haut en bas, chacun calculant ses propres couches.";
+"Each token passes through these devices from top to bottom, each one computing its own layers." = "Chaque token traverse ces appareils de haut en bas, chacun calculant ses propres couches.";
 "Nearby" = "À proximité";
 "Your orchard has a single tree" = "Votre verger n’a qu’un arbre";
 "Open Pommier on your other Mac or iPad, on the same network. It will appear here with a Knock button." = "Ouvrez Pommier sur votre autre Mac ou iPad, sur le même réseau. Il apparaîtra ici avec un bouton Frapper.";
