@@ -42,6 +42,14 @@ Pommier v0.1 is a proof of concept: it serves one model across a few Apple devic
 - **Compiled decoding path** and less copying between MLX and the network.
 - **Placement by measurement**: time each device per layer at first run rather than estimating from the chip's memory bandwidth.
 
+## Under study
+
+Ideas worth a look, with no decision taken and no work started.
+
+- **Orchards that are not all Apple.** Pommier is written in Swift on MLX, so every device has to be a Mac or an iPad with an M-series chip. A mixed orchard (a PC with an NVIDIA or AMD card next to a Mac) would need a second engine behind the same ring protocol: the protocol only carries the hidden state between layers, so in principle a slice could be computed by anything that loads the same weights and produces the same numbers. Open questions: which engine (a C++ one that builds for CUDA, HIP and Metal is the obvious candidate), whether two engines agree closely enough on a quantized model for the output to stay coherent, and whether the name still fits.
+- **Keep the experts a conversation uses, leave the rest on disk.** A mixture-of-experts model calls a few experts per token, and the same ones come back. Single-machine engines such as [Strata](https://github.com/Niko1221/Strata) (MIT) fit a model larger than memory by caching the most-used experts and reading the others from the SSD as needed. The two approaches add up: each device in an orchard could hold more layers than its lent memory allows. Read from its documentation and installer only, not run: on a Mac it offers Qwen3.8-Flash-Next packs of 37.6 GB and more, measured down to 32 GB of memory, so there is no like-for-like figure against an orchard yet.
+- **Draft, then check.** Qwen 4 ships a small draft layer (MTP) that guesses the next few tokens; one pass of the full model checks them all and keeps the ones it agrees with, for the same output in fewer passes. In an orchard a pass is a full trip round the ring, so each accepted draft saves a whole round of hops: the gain should be larger here than on one machine.
+
 ## Measurements wanted
 
 We only own a MacBook Air M5 (16 GB), a MacBook Air M3 (24 GB) and an iPad Air M4 (12 GB). Numbers from other hardware are the most useful contribution:
