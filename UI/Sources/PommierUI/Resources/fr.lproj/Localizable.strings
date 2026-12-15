@@ -172,3 +172,10 @@
 "Copy the measurements" = "Copier les mesures";
 "Start a model and send it a request: the measurements appear here." = "Démarrez un modèle et envoyez-lui une requête : les mesures apparaissent ici.";
 "Measurements already published" = "Mesures déjà publiées";
+"Trio, one hop relayed" = "Trio, un saut relayé";
+"Mesh" = "Maillage";
+"The path of each token, hop by hop, over the links really used." = "Le trajet de chaque token, saut par saut, sur les liens réellement utilisés.";
+"Relay only" = "Relais seulement";
+"Unknown link" = "Lien inconnu";
+"Through %@ (%@ + %@)" = "Relayé par %@ (%@ + %@)";
+"%@ → %@" = "%@ → %@";

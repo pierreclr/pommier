@@ -1,5 +1,5 @@
 diff --git a/Libraries/MLXLLM/Models/Qwen4Exp.swift b/Libraries/MLXLLM/Models/Qwen4Exp.swift
-index c752d20..b19e770 100644
+index c752d20..825853b 100644
 --- a/Libraries/MLXLLM/Models/Qwen4Exp.swift
 +++ b/Libraries/MLXLLM/Models/Qwen4Exp.swift
 @@ -114,7 +114,7 @@ public final class Qwen4ExpModel: Module, LLMModel, KVCacheDimensionProvider,
@@ -11,7 +11,7 @@ index c752d20..b19e770 100644
      }
  
      public func sanitize(weights: [String: MLXArray]) throws -> [String: MLXArray] {
-@@ -163,3 +163,19 @@ extension Qwen4ExpModel {
+@@ -163,3 +163,30 @@ extension Qwen4ExpModel {
      public var toolCallFormat: ToolCallFormat? { .xmlFunction }
      public var reasoningConfig: ReasoningConfig? { QwenReasoningProtocol.tagged }
  }
@@ -21,9 +21,20 @@ index c752d20..b19e770 100644
 +extension Qwen4ExpModel {
 +    /// Run this stage's layers; see `Qwen4ExpModelInner.stageForward`.
 +    public func stageForward(
-+        ids: MLXArray, streams: MLXArray?, positions: MLXArray? = nil, cache: [KVCache]?
++        ids: MLXArray, streams: MLXArray?, positions: MLXArray? = nil, cache: [KVCache]?,
++        checkpointAfter: Int? = nil
 +    ) -> MLXArray {
-+        model.stageForward(ids, streams: streams, positions: positions, cache: cache)
++        model.stageForward(
++            ids, streams: streams, positions: positions, cache: cache,
++            checkpointAfter: checkpointAfter)
++    }
++
++    /// Takes back the last row of a two-row pass run with `checkpointAfter: 1`.
++    public func stageRewind(cache: [KVCache]) -> Bool { model.stageRewind(cache: cache) }
++
++    /// The logits `[B, L, vocab]` of every row of the last stage's streams.
++    public func stageLogitsOfRows(streams: MLXArray) -> MLXArray {
++        logits(model.stageMix(streams))
 +    }
 +
 +    /// The logits `[B, 1, vocab]` of the last row of the last stage's streams.
@@ -31,11 +42,243 @@ index c752d20..b19e770 100644
 +        logits(model.stageMix(streams[0..., (-1)..., 0...]))
 +    }
 +}
+diff --git a/Libraries/MLXLMCommon/FileBackedEmbedding.swift b/Libraries/MLXLMCommon/FileBackedEmbedding.swift
+index d1e4b8b..8e0f79c 100644
+--- a/Libraries/MLXLMCommon/FileBackedEmbedding.swift
++++ b/Libraries/MLXLMCommon/FileBackedEmbedding.swift
+@@ -256,6 +256,55 @@ package final class FileBackedQuantizedEmbedding: QuantizedEmbedding {
+     }
+ }
+ 
++/// Pommier: rows of several tables with one row shape, copied straight from the mappings and
++/// dequantized in one operation. `indices[i]` is a row of `tables[i % tables.count]`; the result
++/// is `[indices.count, dimensions]`. One thread per table copies its rows: a row not in memory
++/// is a page fault, and the faults of different tables then wait together.
++func fileBackedRows(_ tables: [FileBackedQuantizedEmbedding], indices: [Int64]) -> MLXArray {
++    let first = tables[0]
++    let count = indices.count
++    let heads = tables.count
++    // (source, rows, bytes per row) of every table's weight, scales and biases; taken on this
++    // thread, the only one that may call MLX.
++    func sources(_ member: (FileBackedQuantizedEmbedding) -> MLXArray) -> [(UnsafeRawPointer, Int, Int)] {
++        tables.map { table in
++            let array = member(table)
++            let base = array.asData(access: .noCopy).data.withUnsafeBytes { $0.baseAddress! }
++            return (base, array.dim(0), array.nbytes / array.dim(0))
++        }
++    }
++    let members: [(FileBackedQuantizedEmbedding) -> MLXArray] =
++        first.biases == nil ? [{ $0.weight }, { $0.scales }] : [{ $0.weight }, { $0.scales }, { $0.biases! }]
++    let all = members.map(sources)
++    let buffers = all.map { UnsafeMutableRawPointer.allocate(byteCount: count * $0[0].2, alignment: 16) }
++    defer { buffers.forEach { $0.deallocate() } }
++    indices.withUnsafeBufferPointer { rows in
++        nonisolated(unsafe) let rows = rows
++        nonisolated(unsafe) let all = all
++        nonisolated(unsafe) let buffers = buffers
++        DispatchQueue.concurrentPerform(iterations: heads) { h in
++            for m in 0 ..< all.count {
++                let (source, limit, rowBytes) = all[m][h]
++                var i = h
++                while i < count {
++                    let row = Int(Swift.min(Swift.max(rows[i], 0), Int64(limit - 1)))
++                    memcpy(buffers[m] + i * rowBytes, source + row * rowBytes, rowBytes)
++                    i += heads
++                }
++            }
++        }
++    }
++    func array(_ m: Int) -> MLXArray {
++        let template = members[m](first)
++        return MLXArray(
++            Data(bytes: buffers[m], count: count * all[m][0].2), [count] + Array(template.shape.dropFirst()),
++            dtype: template.dtype)
++    }
++    return dequantized(
++        array(0), scales: array(1), biases: members.count > 2 ? array(2) : nil,
++        groupSize: first.groupSize, bits: first.bits, mode: first.mode, stream: .gpu)
++}
++
+ func supportsFileBackedStorage(_ embedding: Embedding) -> Bool {
+     guard embedding.trainableParameters().flattened().isEmpty else { return false }
+     if let quantized = embedding as? QuantizedEmbedding {
 diff --git a/Libraries/MLXLMCommon/Models/Qwen4Exp.swift b/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
-index 1d0ad8d..653fca4 100644
+index 1d0ad8d..561423a 100644
 --- a/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
 +++ b/Libraries/MLXLMCommon/Models/Qwen4Exp.swift
-@@ -1990,8 +1990,16 @@ private final class Qwen4ExpDecoderLayer: Module {
+@@ -1055,11 +1055,11 @@ private final class Qwen4ExpGatedDeltaNet: Module {
+ 
+     func callAsFunction(
+         _ x: MLXArray, mask: MLXArray?, cache: ArraysCache?,
+-        checkpoint: Qwen4ExpRecurrentCheckpoint? = nil
++        checkpoint: Qwen4ExpRecurrentCheckpoint? = nil, projected: [MLXArray]? = nil
+     ) -> MLXArray {
+         let (out, convState, recurrentState) = forward(
+             x, mask: mask, convState: cache?[0], recurrentState: cache?[1],
+-            lengths: cache?.currentLengths, checkpoint: checkpoint)
++            lengths: cache?.currentLengths, checkpoint: checkpoint, projected: projected)
+         if let cache {
+             cache[0] = convState
+             cache[1] = recurrentState
+@@ -1078,15 +1078,18 @@ private final class Qwen4ExpGatedDeltaNet: Module {
+     }
+ 
+     /// The output and the new conv and recurrent states, without a cache. With `checkpoint`,
+-    /// also the states after its first tokens.
++    /// also the states after its first tokens. `projected`: the qkv, z, b, a projections of `x`
++    /// computed elsewhere; `x` then gives only its shape and type.
+     func forward(
+         _ x: MLXArray, mask: MLXArray?, convState: MLXArray?, recurrentState: MLXArray?,
+-        lengths: MLXArray?, checkpoint: Qwen4ExpRecurrentCheckpoint? = nil
++        lengths: MLXArray?, checkpoint: Qwen4ExpRecurrentCheckpoint? = nil,
++        projected: [MLXArray]? = nil
+     ) -> (MLXArray, MLXArray, MLXArray) {
+         let B = x.dim(0)
+         let S = x.dim(1)
+         let projections = [inProjQKV, inProjZ, inProjB, inProjA]
+-        let projected = inputProjection(x, projections) ?? projections.map { $0(x) }
++        let projected =
++            projected ?? inputProjection(x, projections) ?? projections.map { $0(x) }
+         // A few tokens run the rest of the step in one kernel.
+         if mask == nil, lengths == nil, !training, let convState, let recurrentState,
+             qwen4ExpSupportsGatedDeltaNet(
+@@ -1253,6 +1256,7 @@ private final class Qwen4ExpSparseMoeBlock: Module, UnaryLayer {
+                 argPartition(-logits, kth: topK - 1, axis: -1)[.ellipsis, ..<topK])
+             topLogits = takeAlong(logits, indices, axis: -1)
+         }
++        Qwen4ExpStage.routedExperts?.append(indices)
+         if let residual,
+             qwen4ExpSupportsMoEDecode(
+                 x, indices: indices, logits: topLogits, hyper: residual.hyper,
+@@ -1653,6 +1657,24 @@ private final class Qwen4ExpNGramEmbedding: Module {
+ 
+     func callAsFunction(
+         _ ids: MLXArray, cache: ArraysCache?, checkpoint: Qwen4ExpRecurrentCheckpoint? = nil
++    ) -> MLXArray {
++        // Pommier: file-backed tables are read by one CPU stream each, three reads a table. For
++        // one token that is 48 hand-overs between threads, and MLX interrupts the GPU when they
++        // pile up (measured: 3.4 ms a token for this layer, against 0.45 ms for another one). For
++        // a few tokens the rows are copied on this thread, straight from the mappings.
++        // POMMIER_NGRAM_STREAMS=1 keeps the reads on the streams.
++        if ids.size <= 8, ngramEmbedding.allSatisfy({ $0 is FileBackedQuantizedEmbedding }),
++            ProcessInfo.processInfo.environment["POMMIER_NGRAM_STREAMS"] == nil
++        {
++            return Device.withDefaultDevice(.cpu) {
++                lookup(ids, cache: cache, checkpoint: checkpoint, direct: true)
++            }
++        }
++        return lookup(ids, cache: cache, checkpoint: checkpoint, direct: false)
++    }
++
++    private func lookup(
++        _ ids: MLXArray, cache: ArraysCache?, checkpoint: Qwen4ExpRecurrentCheckpoint?, direct: Bool
+     ) -> MLXArray {
+         let n = ngramSize
+         // Slot 3 holds `token ^ eos`: XOR with eos again gives the token, and the
+@@ -1690,6 +1712,11 @@ private final class Qwen4ExpNGramEmbedding: Module {
+             rows.append(mixed[.ellipsis, .newAxis] % _sizes[lo ..< (lo + headsPerNgram)])
+         }
+         let hashed = concatenated(rows, axis: -1)
++        if direct {
++            let tables = ngramEmbedding.map { $0 as! FileBackedQuantizedEmbedding }
++            return fileBackedRows(tables, indices: hashed.asType(.int64).asArray(Int64.self))
++                .reshaped(hashed.dim(0), hashed.dim(1), -1)
++        }
+ 
+         return concatenated(
+             ngramEmbedding.enumerated().map { h, table in table(hashed[.ellipsis, h]) },
+@@ -1788,6 +1815,8 @@ private final class Qwen4ExpPLELayer: Module {
+ 
+ private final class Qwen4ExpDecoderLayer: Module {
+     let isLinear: Bool
++    /// The checkpoint's index of this layer.
++    let layerIndex: Int
+ 
+     @ModuleInfo(key: "linear_attn") var linearAttn: Qwen4ExpGatedDeltaNet?
+     @ModuleInfo(key: "self_attn") var selfAttn: Qwen4ExpAttention?
+@@ -1798,6 +1827,7 @@ private final class Qwen4ExpDecoderLayer: Module {
+ 
+     init(_ args: Qwen4ExpTextConfiguration, layerIndex: Int, separateInject: Bool = false) {
+         isLinear = args.layerTypes[layerIndex] == "linear_attention"
++        self.layerIndex = layerIndex
+         if isLinear {
+             _linearAttn.wrappedValue = Qwen4ExpGatedDeltaNet(args)
+         } else {
+@@ -1842,6 +1872,9 @@ private final class Qwen4ExpDecoderLayer: Module {
+             }
+         }
+         var h = h
++        let profiled = Qwen4ExpStage.chunkProfile != nil && h.dim(1) > qwen4ExpKernelRows
++        if profiled { eval(h) }
++        let profileStart = DispatchTime.now().uptimeNanoseconds
+         if isLinear {
+             let cache = cache.map { cache -> ArraysCache in
+                 guard let arrays = cache as? ArraysCache else {
+@@ -1862,9 +1895,20 @@ private final class Qwen4ExpDecoderLayer: Module {
+             if let ple {
+                 h = h + ple(h, ids: ids, cache: cache, mask: convMask, checkpoint: checkpoint)
+             }
+-            let (x, inject) = attnHyperConnection(h)
+-            h = attnHyperConnection.injectResidual(
+-                h, linearAttn!(x, mask: convMask, cache: cache, checkpoint: checkpoint), inject!)
++            if convMask == nil, checkpoint == nil, h.dim(0) == 1, h.dim(1) > qwen4ExpKernelRows,
++                let segment = segmentA(h)
++            {
++                h = attnHyperConnection.injectResidual(
++                    h,
++                    linearAttn!(
++                        segment[0], mask: nil, cache: cache, projected: Array(segment.prefix(4))),
++                    segment[4])
++            } else {
++                let (x, inject) = attnHyperConnection(h)
++                h = attnHyperConnection.injectResidual(
++                    h, linearAttn!(x, mask: convMask, cache: cache, checkpoint: checkpoint),
++                    inject!)
++            }
+         } else {
+             let cache = cache.map { cache -> CacheList in
+                 guard let list = cache as? CacheList else {
+@@ -1878,12 +1922,38 @@ private final class Qwen4ExpDecoderLayer: Module {
+                 h, selfAttn!(x, mask: mask, cache: cache, rotary: rotary), inject!)
+         }
+ 
++        if profiled {
++            eval(h)
++            if let cache { eval(cache.innerState()) }
++        }
++        let profileMiddle = DispatchTime.now().uptimeNanoseconds
+         let (x, inject) = mlpHyperConnection(h)
+         // One row outside the layer traces takes the compiled MoE block.
+         if x.size == x.dim(-1) {
+             return mlpHyperConnection.injectResidual(h, mlp(x), inject!)
+         }
+-        return mlp.forward(x, residual: (h, inject!, mlpHyperConnection))
++        let out = mlp.forward(x, residual: (h, inject!, mlpHyperConnection))
++        if profiled {
++            eval(out)
++            let end = DispatchTime.now().uptimeNanoseconds
++            Qwen4ExpStage.chunkProfile!.attention += profileMiddle - profileStart
++            Qwen4ExpStage.chunkProfile!.moe += end - profileMiddle
++            Qwen4ExpStage.chunkProfile!.calls += 1
++        }
++        return out
++    }
++
++    /// Qwen4ExpStage.segmentA's output split as qkv, z, b, a and the block inject, or `nil`.
++    private func segmentA(_ h: MLXArray) -> [MLXArray]? {
++        guard let hook = Qwen4ExpStage.segmentA, let attn = linearAttn,
++            let out = hook(layerIndex, h)
++        else { return nil }
++        let qkv = attn.convDim
++        let z = qkv + attn.valueDim
++        let b = z + attn.numValueHeads
++        let a = b + attn.numValueHeads
++        guard out.shape == [1, h.dim(1), a + attnHyperConnection.hc] else { return nil }
++        return MLX.split(out, indices: [qkv, z, b, a], axis: -1)
+     }
+ 
+     // MARK: Compiled decoding
+@@ -1990,8 +2060,27 @@ private final class Qwen4ExpDecoderLayer: Module {
      }
  }
  
@@ -43,6 +286,17 @@ index 1d0ad8d..653fca4 100644
 +/// holds every layer. A stage builds and loads only its layers, renumbered from zero.
 +public enum Qwen4ExpStage {
 +    nonisolated(unsafe) public static var layerRange: Range<Int>? = nil
++    /// Pommier, DEVELOPMENT: when not `nil`, every router appends the experts it chose
++    /// (`[..., topK]`), in the order the layers run.
++    nonisolated(unsafe) public static var routedExperts: [MLXArray]? = nil
++    /// Pommier, development: when set, a layer reading a chunk evaluates its attention side and
++    /// its MoE side one after the other and adds up the time of each (nanoseconds). Slower.
++    nonisolated(unsafe) public static var chunkProfile: (attention: UInt64, moe: UInt64, calls: Int)? = nil
++    /// Pommier, EXPERIMENTAL: computes elsewhere the start of a linear-attention layer reading a
++    /// chunk. Given the layer's checkpoint index and its streams `[1, L, hc * hidden]`, returns
++    /// the projections qkv, z, b, a and the block inject concatenated, `[1, L, n]`, in the
++    /// streams' type; `nil` takes the normal path.
++    nonisolated(unsafe) public static var segmentA: ((Int, MLXArray) -> MLXArray?)? = nil
 +}
 +
  package final class Qwen4ExpModelInner: Module {
@@ -52,7 +306,7 @@ index 1d0ad8d..653fca4 100644
      let hc: Int
      let firstAttention: Int
      let firstLinear: Int
-@@ -2005,11 +2013,16 @@ package final class Qwen4ExpModelInner: Module {
+@@ -2005,11 +2094,16 @@ package final class Qwen4ExpModelInner: Module {
      package init(_ args: Qwen4ExpTextConfiguration) {
          configuration = args
          hc = args.hcCount
@@ -72,7 +326,7 @@ index 1d0ad8d..653fca4 100644
          _hyperConnectionMixer.wrappedValue = Qwen4ExpGatedResidual(args, useCombine: false)
          // Prompt cache files name the indexer key cache.
          Qwen4ExpIndexerKeyCache.register()
-@@ -2154,6 +2167,49 @@ package final class Qwen4ExpModelInner: Module {
+@@ -2154,6 +2248,56 @@ package final class Qwen4ExpModelInner: Module {
      }
  }
  
@@ -99,7 +353,7 @@ index 1d0ad8d..653fca4 100644
 +    /// Returns the hyper-connection streams `[B, L, hc * hidden]` the next stage reads.
 +    package func stageForward(
 +        _ ids: MLXArray, streams: MLXArray?, embeddings: MLXArray? = nil,
-+        positions: MLXArray? = nil, cache: [KVCache]?
++        positions: MLXArray? = nil, cache: [KVCache]?, checkpointAfter: Int? = nil
 +    ) -> MLXArray {
 +        var h = streams ?? tiled(embeddings ?? embedTokens(ids), repetitions: [1, 1, hc])
 +        let attentionCache = (cache?[firstAttention] as? CacheList)?[0]
@@ -108,9 +362,16 @@ index 1d0ad8d..653fca4 100644
 +        let rotary = rotary(positions: positions, batch: h.dim(0), length: h.dim(1), cache: cache)
 +        for (i, layer) in layers.enumerated() {
 +            h = layer(
-+                h, mask: mask, convMask: convMask, cache: cache?[i], ids: ids, rotary: rotary)
++                h, mask: mask, convMask: convMask, cache: cache?[i], ids: ids, rotary: rotary,
++                checkpointAfter: checkpointAfter)
 +        }
 +        return h
++    }
++
++    /// Takes back the last row of a pass run with `checkpointAfter`; false when the caches
++    /// cannot (nothing is changed then).
++    package func stageRewind(cache: [KVCache]) -> Bool {
++        rewindSpeculativePromptCache(cache, numTokens: 1) == 1
 +    }
 +
 +    /// The mixed hidden states of the last stage's streams.
@@ -122,7 +383,7 @@ index 1d0ad8d..653fca4 100644
  // MARK: - Checkpoint
  
  extension Qwen4ExpModelInner {
-@@ -2182,6 +2238,9 @@ extension Qwen4ExpModelInner {
+@@ -2182,6 +2326,9 @@ extension Qwen4ExpModelInner {
          }
  
          var checkpoint = try checkpoint.mapNames { Self.checkpointName($0, vision: vision) }
@@ -133,7 +394,7 @@ index 1d0ad8d..653fca4 100644
              qwen4ExpDecodingFP8(
                  filterLMHeadWeights(
 diff --git a/Libraries/MLXVLM/Models/Qwen4MoE.swift b/Libraries/MLXVLM/Models/Qwen4MoE.swift
-index 24745dc..6ca1aaa 100644
+index 24745dc..079d2e1 100644
 --- a/Libraries/MLXVLM/Models/Qwen4MoE.swift
 +++ b/Libraries/MLXVLM/Models/Qwen4MoE.swift
 @@ -289,7 +289,7 @@ public final class Qwen4MoE: Module, VLMModel, KVCacheDimensionProvider,
@@ -145,7 +406,7 @@ index 24745dc..6ca1aaa 100644
      }
  
      public func prepareCheckpoint(_ checkpoint: ModelCheckpoint) throws -> ModelCheckpoint {
-@@ -311,6 +311,50 @@ public final class Qwen4MoE: Module, VLMModel, KVCacheDimensionProvider,
+@@ -311,6 +311,103 @@ public final class Qwen4MoE: Module, VLMModel, KVCacheDimensionProvider,
      }
  }
  
@@ -190,6 +451,59 @@ index 24745dc..6ca1aaa 100644
 +        let projection: Module = lmHead ?? model.embedTokens
 +        return logits(quantizedVocabularyProjectionInput(hidden, projection: projection))[
 +            0..., (-1)..., 0...]
++    }
++}
++
++// MARK: - Pommier vision host
++
++/// The vision tower of a Qwen4 MoE checkpoint alone, for a device that encodes images without
++/// holding the first layers. Load it with `loadWeights(modelDirectory:model:…)`: the tensors
++/// under `excluding` are never read, and the tower's own go through the same renaming, patch
++/// embedding layout and quantization as in ``Qwen4MoE``.
++public final class Qwen4MoEVisionTower: Module, BaseLanguageModel {
++    @ModuleInfo(key: "vision_tower") private var tower: Qwen3VLVision.VisionModel
++
++    private let vision: Qwen3VLConfiguration.VisionConfiguration
++    private let excluded: [String]
++
++    /// The serialized prefixes of the tower's tensors, as ``Qwen4MoE`` reads them.
++    public static let checkpointPrefixes = [
++        "model.visual.", "model.vision_tower.", "visual.", "vision_tower.",
++    ]
++
++    /// - Parameter excluding: the serialized namespaces of everything else in the checkpoint.
++    public init(_ config: Qwen4MoEConfiguration, excluding: [String]) {
++        vision = config.vision
++        excluded = excluding
++        _tower.wrappedValue = Qwen3VLVision.VisionModel(config.vision)
++        super.init()
++    }
++
++    public var excludedCheckpointNamespaces: [String] { excluded }
++
++    public func prepareCheckpoint(_ checkpoint: ModelCheckpoint) throws -> ModelCheckpoint {
++        var checkpoint = try checkpoint.mapNames { name in
++            for prefix in Self.checkpointPrefixes where name.hasPrefix(prefix) {
++                return "vision_tower." + name.dropFirst(prefix.count)
++            }
++            return nil
++        }
++        // mlx-lm stores the Conv3d patch embedding as a Linear over (C, T, H, W).
++        let patch = "vision_tower.patch_embed.proj.weight"
++        if let weight = checkpoint.weights[patch], weight.ndim == 2 {
++            checkpoint.weights[patch] = weight.reshaped(
++                weight.dim(0), vision.inChannels, vision.temporalPatchSize, vision.patchSize,
++                vision.patchSize)
++        }
++        checkpoint.weights = Qwen3VLVision.VisionModel.sanitize(
++            weights: checkpoint.weights, config: vision)
++        return checkpoint
++    }
++
++    /// The tower's features `[tokens, hidden]` of preprocessed images, one row per image
++    /// placeholder, in order; as ``Qwen4MoE/stageImageFeatures(pixels:frames:)``.
++    public func features(pixels: MLXArray, frames: [THW]) -> MLXArray {
++        tower(pixels.asType(tower.patchEmbed.proj.weight.dtype), gridTHW: frames).0
 +    }
 +}
 +

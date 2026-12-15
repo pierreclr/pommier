@@ -153,7 +153,7 @@ public struct DeviceCardModel: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// "Layers 0 to 22 of 40", or a sentence for devices that host nothing.
+    /// "Layers 1 to 23 of 40", or a sentence for devices that host nothing.
     ///
     /// For a member left out, the placement may say what including it would change.
     public let leftOut: Placement.LeftOut?

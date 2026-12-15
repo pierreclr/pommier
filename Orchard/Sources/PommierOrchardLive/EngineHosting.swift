@@ -41,8 +41,13 @@ enum MemoryHeadroom {
         return bytes
     }
 
-    static func check(_ spec: StageSpec) throws {
-        let needed = estimate(spec)
+    /// `visionTower`: the stage also holds the vision tower, beside layers that do not start the
+    /// model (the first slice's figure already counts it).
+    static func check(_ spec: StageSpec, visionTower: Bool = false) throws {
+        var needed = estimate(spec)
+        if visionTower, spec.layers.lowerBound != 0 {
+            needed += OrchardPlanner.originReserve(visionTowerBytes: SupportedModels.model(repo: spec.repo)?.visionTowerBytes ?? 0)
+        }
         #if os(iOS)
             // The app's own limit, which the system enforces by killing the app.
             let available = UInt64(os_proc_available_memory())
@@ -84,7 +89,9 @@ public final class EngineStageHost: StageHosting, @unchecked Sendable {
 
     public func load(_ spec: StageSpec, directory: URL, members: Set<DeviceID>) async throws -> LoadedStage {
         await unload()
-        try MemoryHeadroom.check(spec)
+        // This device holds the vision tower when the plan says so: it then encodes the images.
+        let vision: VisionLoading = spec.visionHost == me ? .host : .automatic
+        try MemoryHeadroom.check(spec, visionTower: vision == .host)
         // Before the pipeline opens: which neighbours are joined to this device by a cable.
         for line in await WiredRoutes.shared.refresh(types: [ServiceAdvertisement.serviceType]) { log("cable: \(line)") }
         authorizer.update(members: members)
@@ -98,10 +105,18 @@ public final class EngineStageHost: StageHosting, @unchecked Sendable {
         let node = PipelineNode(
             configuration: configuration, authorizer: authorizer, executor: makeEngineExecutor(name: "pommier.stage")
         ) {
-            let runner = try EngineStageRunner(model: model, layers: spec.layers, finalStage: spec.finalStage, stats: stats)
+            let runner = try EngineStageRunner(
+                model: model, layers: spec.layers, finalStage: spec.finalStage, stats: stats, vision: vision)
             box.runner = runner
-            log(String(format: "stage loaded in %.1f s: %@ resident, %@", runner.loadSeconds,
-                       Format.gigabytes(runner.residentWeightBytes), ProcessMemory.summary))
+            if runner.hostsVisionTower {
+                log("vision tower loaded here: \(Format.gigabytes(runner.visionTowerBytes)) of the resident weights; this device encodes the images")
+            }
+            log(String(format: "stage loaded in %.1f s: %@ resident, wired limit %@ (working set %@), %@", runner.loadSeconds,
+                       Format.gigabytes(runner.residentWeightBytes), Format.gigabytes(runner.wiredLimitBytes),
+                       Format.gigabytes(runner.workingSetBytes), ProcessMemory.summary))
+            runner.onConversationEnd = { [weak runner] previous in
+                log(NodeService.summary(previous) + (runner?.profileSummary ?? ""))
+            }
             return runner
         }
         let port = try await node.start()
@@ -160,20 +175,30 @@ public final class EngineOriginHost: OriginHosting, @unchecked Sendable {
         for line in await WiredRoutes.shared.refresh(types: [ServiceAdvertisement.serviceType]) { log("cable: \(line)") }
         let model = try modelFiles(directory, identity: spec.identity)
         let tokenizer = try await TextTokenizer.load(model: model)
+        // The vision tower: on this device when its directory holds it, unless the plan names a host.
+        let vision: VisionLoading = spec.visionHost == nil ? .automatic : spec.visionHost == me ? .host : .elsewhere
         let session = OriginSession(
             model: model, me: me, layers: spec.layers, route: [], tuning: LinkTuning(peerToPeer: spec.peerToPeer),
-            requestTimeout: 60, authorizer: authorizer)
+            requestTimeout: 60, authorizer: authorizer, vision: vision)
         // An empty route only loads the local slice.
         try await session.connect()
         if let runner = session.localRunner {
-            log(String(format: "origin slice loaded in %.1f s: %@ resident, %@", runner.loadSeconds,
-                       Format.gigabytes(runner.residentWeightBytes), ProcessMemory.summary))
+            log(String(format: "origin slice loaded in %.1f s: %@ resident, wired limit %@ (working set %@), %@",
+                       runner.loadSeconds, Format.gigabytes(runner.residentWeightBytes),
+                       Format.gigabytes(runner.wiredLimitBytes), Format.gigabytes(runner.workingSetBytes),
+                       ProcessMemory.summary))
+            if let host = spec.visionHost, host != me {
+                log("vision tower not loaded here: \(host) encodes the images"
+                    + (runner.visionTokens == nil ? " (this device's config.json has no vision_config: images will be refused)" : ""))
+            } else if runner.hostsVisionTower {
+                log("vision tower loaded here: \(Format.gigabytes(runner.visionTowerBytes)) of the resident weights")
+            }
         }
         return EngineServingSession(session: session, tokenizer: tokenizer, log: log)
     }
 }
 
-final class EngineServingSession: ServingSession, @unchecked Sendable {
+final class EngineServingSession: ServingSession, InterleaveBenching, @unchecked Sendable {
     let session: OriginSession
     let text: TextTokenizer
     let tokenizer: Tokenizing
@@ -189,33 +214,152 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
 
     var localMemoryBytes: UInt64 { UInt64(max(0, session.localRunner?.residentWeightBytes ?? 0)) }
 
+    /// What the stages hold for a slot since its last fresh conversation: the last prompt as the
+    /// client wrote it, then the tokens generated after it. A prompt that continues them (the next
+    /// turn of the same chat) keeps the conversation, and only its new tokens are read.
+    ///
+    /// The client writes the generated turn back in its own words: a tool call comes back from its
+    /// parsed form, cut into tokens differently from what the model produced. So the generated
+    /// tokens are matched by their text, up to the turn's end marker, and the stages keep the
+    /// model's own tokens for that turn. `prompt` is then the client's version of all of it.
+    struct Fed {
+        var prompt: [Int32] = []
+        var generated: [Int32] = []
+        var isEmpty: Bool { prompt.isEmpty }
+    }
+    private let fedLock = NSLock()
+    private var fedTokens: [Int: Fed] = [:]
+    private lazy var turnEnd: Int32? = {
+        let ids = (try? tokenizer.encode("<|im_end|>", allowSpecialTokens: true)) ?? []
+        return ids.count == 1 ? Int32(clamping: ids[0]) : nil
+    }()
+    private func fed(_ slot: Int) -> Fed {
+        fedLock.lock(); defer { fedLock.unlock() }
+        return fedTokens[slot] ?? Fed()
+    }
+    private func setFed(_ fed: Fed, slot: Int) {
+        fedLock.lock(); fedTokens[slot] = fed.isEmpty ? nil : fed; fedLock.unlock()
+    }
+    /// How many of `prompt`'s first tokens the stages need not read again, given what they hold.
+    private func resume(_ prompt: [Int32], after known: Fed) -> Int {
+        guard !known.isEmpty, prompt.count > known.prompt.count, prompt.starts(with: known.prompt) else { return 0 }
+        let rest = prompt[known.prompt.count...]
+        if rest.starts(with: known.generated) {
+            return rest.count > known.generated.count ? known.prompt.count + known.generated.count : 0
+        }
+        guard let turnEnd, let end = rest.firstIndex(of: turnEnd), end + 1 < prompt.count else { return 0 }
+        func text(_ ids: some Sequence<Int32>) -> String {
+            ((try? tokenizer.decode(ids.map { Int($0) })) ?? "\u{0}").filter { !$0.isWhitespace }
+        }
+        let written = text(prompt[known.prompt.count ..< end])
+        return !written.contains("\u{0}") && written == text(known.generated) ? end : 0
+    }
+    private func forgetFed() {
+        fedLock.lock(); fedTokens = [:]; fedLock.unlock()
+        sharing.forgetAll()
+    }
+
+    /// The starts of the slots' conversations that a new conversation can copy instead of reading.
+    private let sharing = SharedContexts()
+
+    /// As many conversations as a stage keeps: an idle one costs its caches only (about 8 MB per
+    /// thousand tokens on each device), and its next turn reads only what is new.
+    var slotCount: Int { EngineStageRunner.slotCount }
+
+    /// One conversation per stage of the pipeline: with as many conversations in flight as stages,
+    /// no stage waits for the ring to come round.
+    var concurrentConversations: Int {
+        let stages = (session.localRunner == nil ? 0 : 1) + session.origin.configuration.route.count
+        return max(1, min(slotCount, stages))
+    }
+
+    func release(slot: Int) async throws {
+        setFed(Fed(), slot: slot)
+        sharing.forget(slot: slot)
+        try await session.origin.reset(slot: slot)
+    }
+
+    func sharedSlot(prompt: [Int32]) -> Int? { sharing.source(for: prompt)?.slot }
+
     func connect(route: [RouteHop]) async throws {
+        forgetFed()
         session.origin.updateRoute(route)
         try await session.origin.connect()
     }
 
-    func disconnect() { session.origin.disconnect() }
+    func disconnect() {
+        forgetFed()
+        session.origin.disconnect()
+    }
+
+    func keptTokens(prompt: [Int32], slot: Int) -> Int {
+        resume(prompt, after: fed(slot))
+    }
 
     func read(prompt: [Int32], images: [Data]) async throws -> (token: Int32, step: ServingStep, promptTokens: Int) {
+        try await read(prompt: prompt, images: images, slot: 0)
+    }
+
+    func step(_ token: Int32) async throws -> ServingStep { try await step(token, slot: 0) }
+
+    func read(prompt: [Int32], images: [Data], slot: Int) async throws -> (token: Int32, step: ServingStep, promptTokens: Int) {
         let token: Int32
         let reading: PromptReading
         let count: Int
+        var cached = 0
+        let known = fed(slot)
+        setFed(Fed(), slot: slot)
         if images.isEmpty {
-            (token, reading) = try await session.read(prompt: prompt)
+            let kept = resume(prompt, after: known)
+            // A conversation that does not go on in its own slot starts from a copy of another
+            // slot's start when one begins like it (`SharedContexts`), and reads only the rest;
+            // a slot whose client dropped what was generated goes back to a mark of its own.
+            let session = self.session
+            let (result, shared) = try await sharing.read(
+                prompt: prompt, slot: slot, kept: kept, turnEnd: turnEnd, log: log,
+                fork: { source, tokens in try await session.fork(from: source, to: slot, keeping: tokens) },
+                read: { keeping, marks, progress in
+                    try await session.read(prompt: prompt, keeping: keeping, slot: slot, marks: marks, progress: progress)
+                })
+            (token, reading) = result
             count = prompt.count
+            cached = shared?.tokens ?? kept
+            setFed(Fed(prompt: prompt), slot: slot)
+            if kept > 0 {
+                log("context kept: \(kept) tokens already read, \(prompt.count - kept) new")
+            } else if shared != nil {
+                // Logged by `sharing.read`.
+            } else if !known.isEmpty {
+                let held = known.prompt + known.generated
+                let common = zip(held, prompt).prefix { $0 == $1 }.count
+                log("context read again: the prompt (\(prompt.count) tokens) follows the last conversation (\(held.count) tokens) for \(common) tokens only")
+            }
         } else {
             let prepared = try await session.prepareImages(prompt: prompt, images: images)
-            (token, reading) = try await session.read(prompt: prepared.ids, images: prepared)
+            let encoding = prepared.encoding
+            log(String(
+                format: "images: %d, %d tokens, encoded in %.2f s ", encoding.images.count,
+                encoding.images.reduce(0) { $0 + $1.tokens }, encoding.seconds)
+                + (encoding.device.map { String(format: "by \($0) (its tower: %.2f s, the rest is the transfer)", encoding.towerSeconds ?? 0) }
+                    ?? "on this device"))
+            (token, reading) = try await session.read(prompt: prepared.ids, images: prepared, slot: slot)
             count = prepared.ids.count
         }
         let step = ServingStep(
             token: token, candidates: reading.candidates, timings: reading.computeMicroseconds.map { (device: $0.device, microseconds: $0.micros) },
-            roundTripMicroseconds: UInt64(reading.seconds * 1e6), networkMicroseconds: reading.networkMicroseconds)
+            roundTripMicroseconds: UInt64(reading.seconds * 1e6), networkMicroseconds: reading.networkMicroseconds,
+            cachedTokens: cached)
         return (token, step, count)
     }
 
-    func step(_ token: Int32) async throws -> ServingStep {
-        let step = try await session.origin.step(ids: [token])
+    func step(_ token: Int32, slot: Int) async throws -> ServingStep {
+        var known = fed(slot)
+        setFed(Fed(), slot: slot)
+        let step = try await session.origin.step(ids: [token], slot: slot)
+        if !known.isEmpty {
+            known.generated.append(token)
+            setFed(known, slot: slot)
+        }
         return ServingStep(
             token: step.token, candidates: step.candidates, timings: step.timings.map { (device: $0.device, microseconds: $0.computeMicroseconds) },
             roundTripMicroseconds: step.roundTripMicroseconds, networkMicroseconds: step.networkMicroseconds)
@@ -223,6 +367,47 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
 
     func probeLinks() async throws -> [LinkMeasurement] {
         try await session.origin.probeLinks(samples: 10, interval: 0.01)
+    }
+
+    var balanceHead: Bool {
+        get { fedLock.lock(); defer { fedLock.unlock() }; return balancing }
+        set { fedLock.lock(); balancing = newValue; fedLock.unlock() }
+    }
+    private var balancing = false
+
+    var headAtOrigin: Bool {
+        get { session.origin.headAtOrigin }
+        set { session.origin.headAtOrigin = newValue }
+    }
+
+    /// DEVELOPMENT: four requests for long answers, taken in turn by the bench.
+    static let benchRequests = [
+        "Write a long, detailed story about a lighthouse keeper who finds a message in a bottle.",
+        "Explain in detail how a bicycle stays upright, then how gears and brakes work.",
+        "Décris en détail une journée de récolte dans un verger de pommiers, du matin au soir.",
+        "Write a long tutorial that teaches the basics of sorting algorithms, with examples in Python.",
+    ]
+
+    func interleaveBench(slots: Int, seconds: Double, answerTokens: Int, windowSeconds: Double) async throws {
+        // The bench takes over the stages' conversations: nothing of the last chat is kept.
+        forgetFed()
+        let template = Qwen4ChatTemplate()
+        let prompts = try Self.benchRequests.map { request -> [Int32] in
+            let segments = try template.render([ChatMessage(role: .user, content: request)], options: ChatTemplateOptions())
+            return try tokenizer.encode(segments).map { Int32(clamping: $0) }
+        }
+        var options = InterleaveBench.Options()
+        options.slots = slots
+        options.seconds = seconds
+        options.answerTokens = answerTokens
+        options.windowSeconds = windowSeconds
+        options.balanceHead = balanceHead
+        log("bench: output head " + (balanceHead ? "shared between the two devices" : headAtOrigin ? "on this device" : "on the last stage"))
+        log("bench: \(slots) conversation(s) in flight for \(Int(seconds)) s, answers of up to \(answerTokens) tokens, prompts of "
+            + prompts.map { String($0.count) }.joined(separator: "/") + " tokens; \(ProcessMemory.summary)")
+        _ = try await InterleaveBench.run(
+            origin: session.origin, prompts: prompts, stopTokens: text.stopTokenIDs, options: options, report: log)
+        log("bench: \(ProcessMemory.summary)")
     }
 
     func shutdown() async {
@@ -240,15 +425,15 @@ final class EngineServingSession: ServingSession, @unchecked Sendable {
 /// slightly (it is always its own token) and nothing else.
 final class OrchardTokenizer: Tokenizing, @unchecked Sendable {
     let base: TextTokenizer
-    /// The reasoning markers that are single added tokens in this vocabulary, by id. Decoding
-    /// skips special tokens, and these are among them: they are written back as text, because
-    /// the API finds the end of the reasoning by its marker.
+    /// The reasoning and tool-call markers that are single added tokens in this vocabulary, by
+    /// id. Decoding skips special tokens, and these are among them: they are written back as
+    /// text, because the API finds the end of the reasoning and each tool call by its marker.
     let markers: [Int: String]
 
     init(_ base: TextTokenizer) {
         self.base = base
         var markers: [Int: String] = [:]
-        for marker in ["<think>", "</think>"] {
+        for marker in ["<think>", "</think>", "<tool_call>", "</tool_call>"] {
             let ids = base.base.encode(text: marker, addSpecialTokens: false)
             if ids.count == 1 { markers[ids[0]] = marker }
         }

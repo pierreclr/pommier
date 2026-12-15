@@ -53,6 +53,8 @@
                 s(.trioKnocking, .mac, 900),
                 s(.trioKnocking, .mac, 900, dark: true, fr: true),
                 s(.trioKnocking, .narrow, 900),
+                s(.trioRelayed, .mac, 1100),
+                s(.trioRelayed, .narrow, 1300, dark: true, fr: true),
                 s(.memberLeftOut, .mac, 2400),
                 s(.memberLeftOut, .ipad, 3000, dark: true, fr: true),
                 s(.modelTooLarge, .mac, 2600),

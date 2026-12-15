@@ -298,6 +298,32 @@ public struct GenerationStats: Hashable, Codable, Sendable {
     }
 }
 
+/// One hop of the ring a token travels: from a stage to the next one, then from the last stage
+/// back to the first. It says how the hop is really carried, which is not always the direct
+/// path between its two ends.
+public struct PipelineHop: Hashable, Codable, Sendable {
+    public enum Route: Hashable, Codable, Sendable {
+        /// Straight from one end to the other, over this kind of link (`nil`: not known).
+        case direct(LinkKind?)
+        /// Through a third device that forwards the bytes: `inbound` is the link from the
+        /// hop's start to that device, `outbound` the link from it to the hop's end.
+        case relayed(via: DeviceID, inbound: LinkKind?, outbound: LinkKind?)
+    }
+
+    public var from: DeviceID
+    public var to: DeviceID
+    public var route: Route
+    /// Round trip of the whole hop in milliseconds (median), relay included, when measured.
+    public var latencyMilliseconds: Double?
+
+    public init(from: DeviceID, to: DeviceID, route: Route, latencyMilliseconds: Double? = nil) {
+        self.from = from
+        self.to = to
+        self.route = route
+        self.latencyMilliseconds = latencyMilliseconds
+    }
+}
+
 /// Everything the interface shows, in one value.
 public struct OrchardSnapshot: Hashable, Codable, Sendable {
     public var thisDevice: DeviceID
@@ -319,13 +345,16 @@ public struct OrchardSnapshot: Hashable, Codable, Sendable {
     public var servedBy: DeviceID?
     /// The model is starting: slices are being checked, downloaded or loaded before serving.
     public var isStarting: Bool
+    /// The ring of the running model, hop by hop, as it is really carried (cables, Wi-Fi,
+    /// relays). Empty when no model runs or when the route is not known yet.
+    public var hops: [PipelineHop]
 
     public init(
         thisDevice: DeviceID, devices: [DeviceState], models: [ModelState] = [],
         placement: Placement? = nil, placementFailure: PlacementFailure? = nil,
         lastGeneration: GenerationStats? = nil, apiEndpoint: URL? = nil,
         knocksSent: Set<DeviceID> = [], pausedReason: String? = nil, servedBy: DeviceID? = nil,
-        isStarting: Bool = false
+        isStarting: Bool = false, hops: [PipelineHop] = []
     ) {
         self.thisDevice = thisDevice
         self.devices = devices
@@ -338,11 +367,12 @@ public struct OrchardSnapshot: Hashable, Codable, Sendable {
         self.pausedReason = pausedReason
         self.servedBy = servedBy
         self.isStarting = isStarting
+        self.hops = hops
     }
 
     enum CodingKeys: String, CodingKey {
         case thisDevice, devices, models, placement, placementFailure, lastGeneration, apiEndpoint
-        case knocksSent, pausedReason, servedBy, isStarting
+        case knocksSent, pausedReason, servedBy, isStarting, hops
     }
 
     public init(from decoder: Decoder) throws {
@@ -358,6 +388,7 @@ public struct OrchardSnapshot: Hashable, Codable, Sendable {
         pausedReason = try c.decodeIfPresent(String.self, forKey: .pausedReason)
         servedBy = try c.decodeIfPresent(DeviceID.self, forKey: .servedBy)
         isStarting = try c.decodeIfPresent(Bool.self, forKey: .isStarting) ?? false
+        hops = try c.decodeIfPresent([PipelineHop].self, forKey: .hops) ?? []
     }
 
     public var members: [DeviceState] { devices.filter { $0.membership == .member } }

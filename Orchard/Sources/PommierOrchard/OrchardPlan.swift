@@ -45,6 +45,12 @@ public struct OrchardPlan: Codable, Hashable, Sendable {
     public var peerToPeer: Bool
     /// Path chosen per host, as the coordinator measured it.
     public var paths: [DeviceID: LinkPath]
+    /// The ring as the coordinator routed it, hop by hop (direct or through a relay), with the
+    /// round trips it measured. Nothing until the route is built, or from an older build.
+    public var hops: [PipelineHop]?
+    /// The host that holds the vision tower and encodes the images for the origin (DEVELOPMENT:
+    /// the `vision` intent). `nil`: the origin encodes when its directory holds the tower.
+    public var visionHost: DeviceID?
     /// Grows with every change; the newest plan wins.
     public var revision: UInt64
     public var updatedAt: Date
@@ -87,7 +93,7 @@ public struct OrchardPlan: Codable, Hashable, Sendable {
         StageSpec(
             repo: model, layers: slice.layers,
             finalStage: finalStageShortcut && slice.layers.upperBound == pipelineLayerCount,
-            identity: identity, modelLayerCount: modelLayerCount, peerToPeer: peerToPeer)
+            identity: identity, modelLayerCount: modelLayerCount, peerToPeer: peerToPeer, visionHost: visionHost)
     }
 
     public var isRunning: Bool {

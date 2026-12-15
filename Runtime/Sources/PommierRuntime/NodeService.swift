@@ -85,6 +85,7 @@ public final class NodeService: @unchecked Sendable {
             device: settings.deviceID, port: settings.port, bindHost: settings.bindHost,
             advertisement: advertisement, tuning: LinkTuning(peerToPeer: settings.peerToPeer))
         let stats = self.stats
+        let observed = ObservedRunner()
         let node = PipelineNode(
             configuration: configuration,
             authorizer: ReportingAuthorizer(settings.access.authorizer, report: report),
@@ -93,8 +94,9 @@ public final class NodeService: @unchecked Sendable {
             let runner = try EngineStageRunner(
                 model: model, layers: settings.layers, finalStage: settings.finalStage,
                 chunkSize: settings.chunkSize, stats: stats)
-            runner.onConversationEnd = { report(Self.summary($0)) }
+            runner.onConversationEnd = { [weak runner] in report(Self.summary($0) + (runner?.profileSummary ?? "")) }
             report(Self.loadedLine(runner))
+            observed.runner = runner
             return runner
         }
         self.node = node
@@ -107,10 +109,12 @@ public final class NodeService: @unchecked Sendable {
             report("addresses: " + addresses.joined(separator: ", "))
         }
         // A conversation's summary is printed when it goes quiet (or at the next reset).
-        watcher = Task { [stats] in
+        watcher = Task { [stats, observed] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if let snapshot = stats.takeUnreported(idleFor: 3) { report(Self.summary(snapshot)) }
+                if let snapshot = stats.takeUnreported(idleFor: 3) {
+                    report(Self.summary(snapshot) + (observed.runner?.profileSummary ?? ""))
+                }
             }
         }
         return port
@@ -137,7 +141,7 @@ public final class NodeService: @unchecked Sendable {
         return line
     }
 
-    static func summary(_ s: ConversationStats.Snapshot) -> String {
+    public static func summary(_ s: ConversationStats.Snapshot) -> String {
         var parts: [String] = []
         if s.promptTokens > 0 {
             parts.append(String(format: "read %d prompt tokens in %.2f s", s.promptTokens, Double(s.promptMicroseconds) / 1e6))
@@ -146,6 +150,9 @@ public final class NodeService: @unchecked Sendable {
             parts.append(String(format: "generated %d tokens at %.1f ms each", s.decodeSteps,
                                 Double(s.decodeMicroseconds) / Double(s.decodeSteps) / 1000))
         }
-        return "conversation: " + parts.joined(separator: ", ") + " (\(s.forwards) calls); process \(ProcessMemory.summary)"
+        return "conversation: " + parts.joined(separator: ", ") + " (\(s.forwards) calls); process \(ProcessMemory.summary); thermal state \(ProcessInfo.processInfo.thermalState.rawValue)"
     }
 }
+
+/// The loaded runner, for the development figures printed with a conversation's summary.
+private final class ObservedRunner: @unchecked Sendable { weak var runner: EngineStageRunner? }

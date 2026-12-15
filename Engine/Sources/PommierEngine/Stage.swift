@@ -16,12 +16,20 @@ public enum StageError: Error, CustomStringConvertible {
     case badStreams(expected: Int, got: Int)
     case badPositions(expected: Int, got: Int)
     case noVision
+    case noVisionFiles(String)
+    case noImageRows(String)
     case unreadableImage
     case missingImageFeatures(placeholders: Int, available: Int)
+    case cannotRewind
+    case noSuchSlot(Int)
+    case cannotFork(String)
 
     public var description: String {
         switch self {
         case .notLoaded: return "no stage loaded"
+        case .cannotRewind: return "this stage cannot take back the last row"
+        case .noSuchSlot(let slot): return "no conversation slot \(slot) (a stage keeps \(Stage.slotCount))"
+        case .cannotFork(let reason): return "this conversation cannot be copied: \(reason)"
         case .unsupportedModel(let type): return "unsupported model_type \(type)"
         case .badStreams(let expected, let got):
             return "streams hold \(got) bytes, expected \(expected)"
@@ -29,6 +37,10 @@ public enum StageError: Error, CustomStringConvertible {
             return "\(got) positions given, expected \(expected) (three per token)"
         case .noVision:
             return "this stage has no vision tower (first stage of a model directory holding one only)"
+        case .noVisionFiles(let directory):
+            return "this device was asked to encode the images, but its model directory lacks the vision tower "
+                + "(vision_config in config.json, the vision tensors and preprocessor_config.json): \(directory)"
+        case .noImageRows(let reason): return "the image rows received cannot be used: \(reason)"
         case .unreadableImage: return "the image could not be decoded"
         case .missingImageFeatures(let placeholders, let available):
             return "the prompt has \(placeholders) more image placeholders than the \(available) image rows queued"
@@ -55,12 +67,13 @@ public final class EncodedImage {
     public let resizedHeight: Int
     let frame: THW
     let features: MLXArray
-    /// The preprocessed patches, kept for `Stage.referenceLastLogits`.
-    let pixels: MLXArray
+    /// The preprocessed patches, kept for `Stage.referenceLastLogits`; none for an image another
+    /// device encoded.
+    let pixels: MLXArray?
 
     init(
         tokenCount: Int, source: CGSize, resized: (Int, Int), frame: THW, features: MLXArray,
-        pixels: MLXArray
+        pixels: MLXArray?
     ) {
         self.tokenCount = tokenCount
         sourceWidth = Int(source.width)
@@ -75,15 +88,73 @@ public final class EncodedImage {
     /// The vision tower's features `[tokenCount, hidden]` as Float values, row by row.
     public func featureValues() -> [Float] { features.asType(.float32).asArray(Float.self) }
     public var featureWidth: Int { features.dim(1) }
+
+    // An image encoded on one device and placed in the prompt on another: the rows travel as the
+    // tower produced them, byte for byte, with their number type (the codes of `Stage.code(of:)`).
+
+    /// The patch grid (t, h, w) the image was cut into, which the prompt's positions follow.
+    public var grid: (t: Int, h: Int, w: Int) { (frame.t, frame.h, frame.w) }
+    /// The features' number type, or `nil` when it is none of the three that travel.
+    public var featureDTypeCode: UInt8? {
+        switch features.dtype {
+        case .float16, .bfloat16, .float32: return Stage.code(of: features.dtype)
+        default: return nil
+        }
+    }
+    /// The features' bytes, `tokenCount × featureWidth` values row by row, unchanged.
+    public func featureBytes() -> Data {
+        eval(features)
+        return features.asData(access: .copy).data
+    }
+
+    /// An image another device's vision tower encoded, from what `grid`, `featureDTypeCode`,
+    /// `featureWidth` and `featureBytes()` gave there. Call on the stage's thread.
+    public convenience init(
+        sourceWidth: Int, sourceHeight: Int, resizedWidth: Int, resizedHeight: Int, grid: (t: Int, h: Int, w: Int),
+        featureWidth: Int, featureDTypeCode: UInt8, featureBytes: Data
+    ) throws {
+        guard featureDTypeCode <= 2 else { throw StageError.noImageRows("unknown number type \(featureDTypeCode)") }
+        let dtype = Stage.dtype(code: featureDTypeCode)
+        let rowBytes = featureWidth * dtype.size
+        guard featureWidth > 0, !featureBytes.isEmpty, featureBytes.count % rowBytes == 0 else {
+            throw StageError.noImageRows("\(featureBytes.count) bytes for rows of \(featureWidth) values")
+        }
+        guard grid.t > 0, grid.h > 0, grid.w > 0 else { throw StageError.noImageRows("empty patch grid") }
+        let rows = featureBytes.count / rowBytes
+        self.init(
+            tokenCount: rows, source: CGSize(width: sourceWidth, height: sourceHeight),
+            resized: (resizedWidth, resizedHeight), frame: THW(grid.t, grid.h, grid.w),
+            features: MLXArray(featureBytes, [rows, featureWidth], dtype: dtype), pixels: nil)
+    }
+}
+
+/// Which stage holds the model's vision tower.
+public enum VisionLoading: Sendable {
+    /// A first stage loads the tower when its directory holds it; the other stages never do.
+    case automatic
+    /// This stage holds the tower, whatever its layers: loading fails when the directory lacks it.
+    case host
+    /// Another device holds the tower. A first stage whose `config.json` has a `vision_config`
+    /// still places the image rows it is given (`EncodedImage.init(sourceWidth:…)`) and computes
+    /// the prompt's positions, without the tower's weights.
+    case elsewhere
+}
+
+/// What encodes images on this stage: the processor and the tower's forward.
+private struct ImageEncoder {
+    let processor: Qwen3VLProcessor
+    let mergeSize: Int
+    let features: (MLXArray, [THW]) throws -> MLXArray
 }
 
 private final class LimitBox: @unchecked Sendable { var value = 0 }
 
 /// The model of a stage: the text model, or for a first stage whose directory holds the vision
-/// tower, the multimodal model (vision tower and this stage's layers).
+/// tower, the multimodal model (vision tower and this stage's layers). With the tower on another
+/// device, a first stage is the multimodal model without the tower (no processor then).
 private enum StageModel {
     case text(Qwen4ExpModel)
-    case multimodal(Qwen4MoE, VisionTokens, Qwen3VLProcessor, mergeSize: Int)
+    case multimodal(Qwen4MoE, VisionTokens, Qwen3VLProcessor?, mergeSize: Int)
 
     var module: Module {
         switch self {
@@ -108,7 +179,12 @@ public final class Stage {
     public private(set) var streamWidth = 0
     public var streamDType: DType = .float16
 
+    deinit { Self.liveStages.add(-1) }
+
     private let model: StageModel
+    /// The vision tower of this stage, when it holds one: the multimodal model's own, or on a
+    /// stage that does not start the model, a tower loaded beside the layers.
+    private let imageEncoder: ImageEncoder?
     private var cache: [KVCache]
     /// Image feature rows queued for the next placeholders of the prompt, and how many were used.
     private var pendingFeatures: MLXArray?
@@ -116,9 +192,11 @@ public final class Stage {
 
     /// Loads layers `[first, last)` of the model stored in `directory`. Weights of other layers
     /// are never read. A first stage also loads the vision tower when the directory holds it
-    /// (tensors, `vision_config` and `preprocessor_config.json`) and `vision` is set; otherwise
-    /// it is the text model, exactly as without images.
-    public init(directory: URL, first: Int, last: Int, vision: Bool = true) throws {
+    /// (tensors, `vision_config` and `preprocessor_config.json`); otherwise it is the text model,
+    /// exactly as without images. `vision` moves the tower to another stage (see `VisionLoading`):
+    /// a stage that hosts it without the first layers keeps its text model untouched and loads the
+    /// tower beside it, from the same directory.
+    public init(directory: URL, first: Int, last: Int, vision: VisionLoading = .automatic) throws {
         let configData = try Data(contentsOf: directory.appendingPathComponent("config.json"))
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: configData)
         guard ["qwen4_moe", "qwen4_moe_text", "qwen4_exp"].contains(base.modelType) else {
@@ -127,9 +205,13 @@ public final class Stage {
         self.first = first
         self.last = last
         Qwen4ExpStage.layerRange = first ..< last
+        NESegment.installIfAsked(layers: first ..< last)
         layerCount = last - first
 
-        if first == 0, vision, let processor = Self.visionProcessor(directory: directory, config: configData) {
+        let processor = vision == .elsewhere ? nil : Self.visionProcessor(directory: directory, config: configData)
+        if vision == .host, processor == nil { throw StageError.noVisionFiles(directory.path) }
+        var standaloneTowerBytes = 0
+        if first == 0, let processor {
             let configuration = try JSONDecoder().decode(Qwen4MoEConfiguration.self, from: configData)
             let multimodal = Qwen4MoE(configuration)
             try loadWeights(
@@ -142,6 +224,26 @@ public final class Stage {
             try multimodal.prepare()
             let tokens = try Self.visionTokens(configData)
             model = .multimodal(multimodal, tokens, processor.processor, mergeSize: processor.mergeSize)
+            imageEncoder = ImageEncoder(processor: processor.processor, mergeSize: processor.mergeSize) {
+                try multimodal.stageImageFeatures(pixels: $0, frames: $1)
+            }
+        } else if first == 0, vision == .elsewhere,
+            let configuration = try? JSONDecoder().decode(Qwen4MoEConfiguration.self, from: configData)
+        {
+            // The multimodal model without its tower: the tower's tensors are not read.
+            let multimodal = Qwen4MoE(configuration)
+            try loadWeights(
+                modelDirectory: directory, model: multimodal,
+                quantization: base.quantization,
+                perLayerQuantization: base.perLayerQuantization,
+                excludedComponents: [.vision],
+                componentLoading: .immediate,
+                embeddingStorage: .backed)
+            multimodal.train(false)
+            try multimodal.prepare()
+            model = .multimodal(
+                multimodal, try Self.visionTokens(configData), nil, mergeSize: Self.mergeSize(configData))
+            imageEncoder = nil
         } else {
             let configuration = try JSONDecoder().decode(Qwen4ExpConfiguration.self, from: configData)
             let text = Qwen4ExpModel(configuration)
@@ -154,8 +256,26 @@ public final class Stage {
             text.train(false)
             try text.prepare()
             model = .text(text)
+            if vision == .host, let processor {
+                // The tower alone, beside this stage's layers: nothing else of the checkpoint is read.
+                let configuration = try JSONDecoder().decode(Qwen4MoEConfiguration.self, from: configData)
+                let tower = Qwen4MoEVisionTower(configuration, excluding: Self.namespacesOutsideTheTower(directory))
+                try loadWeights(
+                    modelDirectory: directory, model: tower,
+                    quantization: base.quantization,
+                    perLayerQuantization: base.perLayerQuantization)
+                tower.train(false)
+                standaloneTowerBytes = tower.parameters().flattened().reduce(0) { $0 + $1.1.nbytes }
+                imageEncoder = ImageEncoder(processor: processor.processor, mergeSize: processor.mergeSize) {
+                    tower.features(pixels: $0, frames: $1)
+                }
+            } else {
+                imageEncoder = nil
+            }
         }
         cache = try model.newCache()
+        try loadMTP()
+        Self.liveStages.add(1)
 
         // Wire the resident weights so the system does not move or compress them between tokens.
         // The n-gram table, read from disk, is not counted.
@@ -166,6 +286,9 @@ public final class Stage {
         visionTowerBytes = parameters
             .filter { $0.0.hasPrefix("vision_tower.") }
             .reduce(0) { $0 + $1.1.nbytes }
+        // A tower loaded beside the layers counts like the multimodal model's own.
+        residentWeightBytes += standaloneTowerBytes
+        visionTowerBytes += standaloneTowerBytes
         // MLX counts the on-disk n-gram table as active memory. Above its memory limit it waits for
         // each operation to finish before starting the next (measured: 85% of the time per token),
         // so the limit is lifted.
@@ -174,11 +297,14 @@ public final class Stage {
         }
         // Above Metal's recommended working set size, wiring is refused and MLX aborts.
         let workingSet = Int(MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0)
-        if ProcessInfo.processInfo.environment["POMMIER_NO_WIRED"] == nil,
-            residentWeightBytes < workingSet
-        {
+        workingSetBytes = workingSet
+        // A slice larger than the working set (17 layers on a 12 GB iPad) is wired up to 95 % of it
+        // rather than not at all: left unwired, the system compressed it between tokens and the
+        // layers ran three to four times slower with a healthy chip.
+        let wiredSize = min(residentWeightBytes, Int(Double(workingSet) * 0.95))
+        if ProcessInfo.processInfo.environment["POMMIER_NO_WIRED"] == nil, wiredSize > 0 {
             let ticket = WiredMemoryTicket(
-                size: residentWeightBytes, policy: MLX.WiredSumPolicy(), kind: .active)
+                size: wiredSize, policy: MLX.WiredSumPolicy(), kind: .active)
             let done = DispatchSemaphore(value: 0)
             let limit = LimitBox()
             Task.detached {
@@ -196,19 +322,220 @@ public final class Stage {
     public private(set) var visionTowerBytes = 0
     /// Wired memory limit applied by MLX (0: none).
     public private(set) var wiredLimitBytes = 0
+    /// Metal's recommended working set size on this device.
+    public private(set) var workingSetBytes = 0
 
-    /// The image tokens, when this stage holds the vision tower.
+    /// The image tokens, when this stage places image rows in a prompt: a first stage with the
+    /// vision tower, or one given the rows another device encoded (`VisionLoading.elsewhere`).
     public var visionTokens: VisionTokens? {
         if case .multimodal(_, let tokens, _, _) = model { return tokens }
         return nil
     }
 
-    /// Forgets the current conversation and any queued image.
+    /// Whether this stage holds the vision tower, and so can `encodeImages`.
+    public var hostsVisionTower: Bool { imageEncoder != nil }
+
+    // MARK: - Conversation slots
+
+    /// Conversations a stage keeps side by side, so that two can be in flight around the ring at
+    /// once and that an idle one finds its context at its next turn. Each has its own caches (the
+    /// recurrent state of the linear attention layers, the keys and values of the full attention
+    /// layers, the n-gram history); the weights are shared. A kept conversation costs about 8 MB
+    /// per thousand tokens. The wire format carries the slot in one byte.
+    public static let slotCount = 16
+
+    /// Everything that belongs to one conversation.
+    private struct Conversation {
+        var cache: [KVCache]
+        var pendingFeatures: MLXArray?
+        var pendingOffset: Int
+        var drafterState: MTPDrafterState?
+        var previousRows: MLXArray?
+        var previousIds: [Int32]
+        var settledRows: Int
+        var speculated: [Int32]
+        var sharing: Sharing
+    }
+
+    /// What a conversation keeps so that another one can start as a copy of its first tokens.
+    private struct Sharing {
+        /// Rows read since the conversation started.
+        var tokens = 0
+        /// It took image features or image positions: such a conversation is never copied.
+        var images = false
+        /// The points a copy can start from, in the order they were marked.
+        var marks: [Mark] = []
+    }
+
+    /// The caches that cannot be cut back (the recurrent state of the linear attention layers, a
+    /// PLE layer's n-gram context with it), as they were after `tokens` rows; by layer of the stage.
+    /// Never changed once made, so conversations copied from one another share them.
+    private struct Mark {
+        let tokens: Int
+        let recurrent: [Int: KVCache]
+    }
+
+    /// The conversations set aside, by slot; the current slot's lives in the stage's own fields.
+    private var parked: [Int: Conversation] = [:]
+    public private(set) var slot = 0
+
+    /// Makes `slot` the conversation that `forward` and `reset` work on. A slot never used starts
+    /// as a fresh conversation.
+    public func select(slot target: Int) throws {
+        guard target != slot else { return }
+        guard (0 ..< Self.slotCount).contains(target) else { throw StageError.noSuchSlot(target) }
+        let incoming = try parked.removeValue(forKey: target)
+            ?? Conversation(
+                cache: model.newCache(), pendingFeatures: nil, pendingOffset: 0,
+                drafterState: drafter?.makeState(parameters: nil), previousRows: nil, previousIds: [],
+                settledRows: 0, speculated: [], sharing: Sharing())
+        parked[slot] = Conversation(
+            cache: cache, pendingFeatures: pendingFeatures, pendingOffset: pendingOffset,
+            drafterState: drafterState, previousRows: previousRows, previousIds: previousIds,
+            settledRows: settledRows, speculated: speculated, sharing: sharing)
+        cache = incoming.cache
+        pendingFeatures = incoming.pendingFeatures
+        pendingOffset = incoming.pendingOffset
+        drafterState = incoming.drafterState
+        previousRows = incoming.previousRows
+        previousIds = incoming.previousIds
+        settledRows = incoming.settledRows
+        speculated = incoming.speculated
+        sharing = incoming.sharing
+        slot = target
+    }
+
+    /// Forgets the current slot's conversation and any image queued for it.
     public func reset() throws {
         cache = try model.newCache()
         pendingFeatures = nil
         pendingOffset = 0
+        drafterState = drafter?.makeState(parameters: nil)
+        previousRows = nil
+        previousIds = []
+        settledRows = 0
+        speculated = []
+        sharing = Sharing()
         Memory.clearCache()
+    }
+
+    // MARK: - Copies of a conversation's first tokens
+
+    /// Marks a conversation keeps at most. One costs the recurrent state of every linear attention
+    /// layer of the stage (about 2 MB a layer for Qwen4-35B-A3B), whatever the number of tokens.
+    public static let markLimit = 8
+
+    private var sharing = Sharing()
+
+    /// Rows the current slot's conversation has read.
+    public var tokenCount: Int { sharing.tokens }
+
+    /// Remembers the current slot's conversation as it is now, as a point `fork` can start a copy
+    /// from. The keys and values of the attention layers can be cut back to any length, but the
+    /// recurrent state of a linear attention layer only exists for the rows read so far: a copy of
+    /// fewer rows needs the state kept here. Text conversations only.
+    public func mark() throws {
+        guard !sharing.images else { throw StageError.cannotFork("it holds an image") }
+        // The draft head keeps its own history of the rows, which lags one pass behind.
+        guard drafter == nil else { throw StageError.cannotFork("the stage runs the MTP draft head") }
+        guard sharing.tokens > 0 else { throw StageError.cannotFork("it holds nothing") }
+        if sharing.marks.contains(where: { $0.tokens == sharing.tokens }) { return }
+        guard sharing.marks.count < Self.markLimit else {
+            throw StageError.cannotFork("it already keeps \(Self.markLimit) marks")
+        }
+        var recurrent: [Int: KVCache] = [:]
+        for (index, entry) in cache.enumerated() where !entry.isTrimmable { recurrent[index] = entry.copy() }
+        // Evaluated now: a lazy copy would keep the graph of the pass that made the state.
+        eval(recurrent.values.flatMap { $0.innerState() })
+        sharing.marks.append(Mark(tokens: sharing.tokens, recurrent: recurrent))
+    }
+
+    /// Makes slot `target` a copy of the first `tokens` rows of slot `source`'s conversation, as if
+    /// it had read them itself. `source` is only read: it may be the current slot or a parked one,
+    /// and goes on as before. `tokens` must be all the rows `source` has read, or a count at which
+    /// it was marked (`mark()`). Text conversations only.
+    ///
+    /// `target` may be `source`: the slot then goes back to its first `tokens` rows (the copy is
+    /// made as for another slot, then takes the place of what it was made from).
+    ///
+    /// What the copy takes, cache by cache and field by field:
+    /// - attention layers (keys, values, indexer keys): a deep copy (`KVCache.copy()` makes new
+    ///   arrays, so nothing the copy appends or trims reaches the source), cut back to `tokens`;
+    /// - linear attention layers (convolution and recurrent state, a PLE layer's convolution state
+    ///   and n-gram context): a copy of the mark's, or of the live ones when `tokens` is all of it;
+    /// - the recurrent caches' one-row rewind point is not copied: as after a prompt read, there is
+    ///   no two-row pass to take back;
+    /// - queued image features: none, the source is a text conversation and whatever waited in
+    ///   `target` goes with its old conversation, as `reset()` does;
+    /// - the draft head's state and the rows it waits for: a stage that drafts refuses the copy,
+    ///   because the head's history cannot be cut back to `tokens` rows;
+    /// - the marks up to `tokens`: shared with the source, so the copy can be copied in turn.
+    public func fork(from source: Int, to target: Int, keeping tokens: Int) throws {
+        for slot in [source, target] where !(0 ..< Self.slotCount).contains(slot) { throw StageError.noSuchSlot(slot) }
+        guard drafter == nil else { throw StageError.cannotFork("the stage runs the MTP draft head") }
+        let held: (cache: [KVCache], sharing: Sharing)
+        if source == slot {
+            held = (cache, sharing)
+        } else if let conversation = parked[source] {
+            held = (conversation.cache, conversation.sharing)
+        } else {
+            throw StageError.cannotFork("slot \(source) holds nothing")
+        }
+        guard !held.sharing.images else { throw StageError.cannotFork("slot \(source) holds an image") }
+        guard tokens > 0, tokens <= held.sharing.tokens else {
+            throw StageError.cannotFork("slot \(source) holds \(held.sharing.tokens) tokens, \(tokens) asked for")
+        }
+        let extra = held.sharing.tokens - tokens
+        let kept = held.sharing.marks.first { $0.tokens == tokens }
+        guard extra == 0 || kept != nil else {
+            throw StageError.cannotFork("slot \(source) was not marked at \(tokens) tokens")
+        }
+        var copy: [KVCache] = []
+        for (index, entry) in held.cache.enumerated() {
+            if entry.isTrimmable {
+                // Every row is still there: the count of rows is the stage's own, checked here
+                // against the cache's.
+                guard entry.maxTrimCount == held.sharing.tokens else {
+                    throw StageError.cannotFork("layer \(first + index) holds \(entry.maxTrimCount) rows, not \(held.sharing.tokens)")
+                }
+                let forked = entry.copy()
+                guard extra == 0 || forked.trim(extra) == extra else {
+                    throw StageError.cannotFork("layer \(first + index) cannot be cut back by \(extra) rows")
+                }
+                // The copy's buffers have room for all the source's rows: keep the first ones only.
+                if let list = forked as? CacheList, let pairs = list[0] as? KVCacheSimple, type(of: pairs) == KVCacheSimple.self {
+                    pairs.state = pairs.state
+                }
+                copy.append(forked)
+            } else if let kept {
+                guard let state = kept.recurrent[index] else {
+                    throw StageError.cannotFork("layer \(first + index) has no state at \(tokens) tokens")
+                }
+                copy.append(state.copy())
+            } else {
+                copy.append(entry.copy())
+            }
+        }
+        // Evaluated now, on rows the source no longer changes: the copy then owns its arrays.
+        eval(copy.flatMap { $0.innerState() })
+        let marks = held.sharing.marks.filter { $0.tokens <= tokens }
+        let conversation = Conversation(
+            cache: copy, pendingFeatures: nil, pendingOffset: 0, drafterState: nil, previousRows: nil,
+            previousIds: [], settledRows: 0, speculated: [],
+            sharing: Sharing(tokens: tokens, images: false, marks: marks))
+        if target == slot {
+            cache = conversation.cache
+            pendingFeatures = nil
+            pendingOffset = 0
+            drafterState = nil
+            previousRows = nil
+            previousIds = []
+            settledRows = 0
+            speculated = []
+            sharing = conversation.sharing
+        } else {
+            parked[target] = conversation
+        }
     }
 
     /// Middle stages: declares the width and number type of the state the previous stage sends,
@@ -223,11 +550,11 @@ public final class Stage {
     /// Decodes image files (PNG, JPEG, HEIC…), preprocesses each as the model's processor does
     /// (resize to a multiple of 32 pixels within the pixel budget, normalisation, patches) and
     /// runs the vision tower once over all of them, as the library does for one prompt (attention
-    /// stays within each image). First stage with a vision tower only.
+    /// stays within each image). A stage with the vision tower only (`hostsVisionTower`).
     public func encodeImages(_ files: [Data]) throws -> [EncodedImage] {
-        guard case .multimodal(let multimodal, _, let processor, let mergeSize) = model else {
-            throw StageError.noVision
-        }
+        guard let imageEncoder else { throw StageError.noVision }
+        let processor = imageEncoder.processor
+        let mergeSize = imageEncoder.mergeSize
         guard !files.isEmpty else { return [] }
         var prepared: [(image: CIImage, pixels: MLXArray, frame: THW)] = []
         for data in files {
@@ -238,8 +565,8 @@ public final class Stage {
             let (pixels, frame) = try processor.preprocess(images: [image], processing: nil)
             prepared.append((image, pixels, frame))
         }
-        let features = try multimodal.stageImageFeatures(
-            pixels: concatenated(prepared.map(\.pixels), axis: 0), frames: prepared.map(\.frame))
+        let features = try imageEncoder.features(
+            concatenated(prepared.map(\.pixels), axis: 0), prepared.map(\.frame))
         eval(features)
         let counts = prepared.map { $0.frame.product / (mergeSize * mergeSize) }
         guard features.dim(0) == counts.reduce(0, +) else {
@@ -267,6 +594,7 @@ public final class Stage {
         }
         pendingFeatures = concatenated(rows, axis: 0)
         pendingOffset = 0
+        sharing.images = true
     }
 
     /// The (t, h, w) rotary positions of a whole prompt (three per token, row by row) whose image
@@ -324,14 +652,17 @@ public final class Stage {
     /// `stepSize` up to the last token, then the last token alone. Resets the conversation
     /// before and after.
     public func referenceLastLogits(prompt: [Int32], images: [EncodedImage], stepSize: Int) throws -> [Float] {
-        guard case .multimodal(let multimodal, _, _, _) = model else { throw StageError.noVision }
+        guard case .multimodal(let multimodal, _, _, _) = model, imageEncoder != nil else { throw StageError.noVision }
+        // The reference path encodes the pixels itself: images encoded elsewhere have none here.
+        let pixels = images.compactMap(\.pixels)
+        guard pixels.count == images.count else { throw StageError.noVision }
         try reset()
         defer { try? reset() }
         let input = LMInput(
             text: .init(tokens: MLXArray(prompt, [1, prompt.count])),
             image: images.isEmpty
                 ? nil
-                : .init(pixels: concatenated(images.map(\.pixels), axis: 0), frames: images.map(\.frame)))
+                : .init(pixels: concatenated(pixels, axis: 0), frames: images.map(\.frame)))
         let result = try multimodal.prepare(
             input, cache: cache, state: nil, prefill: PrefillParameters(stepSize: stepSize, chunking: .remainder))
         guard case .logits(let output) = result else {
@@ -352,13 +683,19 @@ public final class Stage {
             }
             rotary = MLXArray(positions, [1, ids.count, 3])
         }
+        if positions != nil { sharing.images = true }
         switch model {
         case .text(let text):
-            return text.stageForward(ids: tokens, streams: input, positions: rotary, cache: cache)
+            sharing.tokens += ids.count
+            // A two-row pass may be a draft to verify: the recurrent caches keep the state after its first row.
+            return text.stageForward(
+                ids: tokens, streams: input, positions: rotary, cache: cache, checkpointAfter: ids.count == 2 ? 1 : nil)
         case .multimodal(let multimodal, let vision, _, _):
             let embeddings =
                 input == nil
                 ? try embeddings(multimodal, ids: ids, tokens: tokens, image: vision.imageToken) : nil
+            if embeddings != nil { sharing.images = true }
+            sharing.tokens += ids.count
             return multimodal.stageForward(
                 ids: tokens, streams: input, embeddings: embeddings, positions: rotary, cache: cache)
         }
@@ -407,6 +744,174 @@ public final class Stage {
         return top.asArray(Int32.self)
     }
 
+    /// DEVELOPMENT (`-POMMIER_PROFILE 1`): the last stage evaluates its layers, the output head and the
+    /// choice of candidates one after the other and adds up the time of each. Slightly slower.
+    public static let profiling =
+        UserDefaults.standard.bool(forKey: "POMMIER_PROFILE") || ProcessInfo.processInfo.environment["POMMIER_PROFILE"] != nil
+    public struct LastStageProfile: Sendable {
+        public init() {}
+        public var calls = 0
+        public var layersMicroseconds: UInt64 = 0, headMicroseconds: UInt64 = 0, pickMicroseconds: UInt64 = 0
+        public var summary: String {
+            guard calls > 0 else { return "" }
+            let n = Double(calls) * 1000
+            return String(format: "; last stage per call: layers %.1f ms, head %.1f ms, candidates %.1f ms (%d calls)",
+                          Double(layersMicroseconds) / n, Double(headMicroseconds) / n, Double(pickMicroseconds) / n, calls)
+        }
+    }
+    public var profile = LastStageProfile()
+
+    // MARK: - MTP drafts (development)
+
+    /// DEVELOPMENT (`POMMIER_MTP_DIR`, last stage of a text model): the model's multi-token
+    /// prediction head runs next to the stage. After each pass it drafts the token that follows the
+    /// most likely next token, so the origin can send two rows in its next pass and get two tokens
+    /// for one trip around the ring when the draft holds. The directory holds the head's
+    /// `config.json` and its tensors; the stage's own directory must then hold the token embeddings.
+    public struct RowCandidates: Sendable {
+        public var ids: [Int32]
+        public var logits: [Float]
+    }
+    public struct SpeculativeOutput: Sendable {
+        /// The candidates after each row asked for: the last row, or both rows of a two-row pass.
+        public var rows: [RowCandidates]
+        /// The token drafted after the last row's best candidate.
+        public var draft: Int32?
+        public init(rows: [RowCandidates], draft: Int32?) {
+            self.rows = rows
+            self.draft = draft
+        }
+    }
+    public var drafts: Bool { drafter != nil }
+    public private(set) var draftMicroseconds: UInt64 = 0
+    public private(set) var draftCalls = 0
+    private var drafter: Qwen4ExpMTPDraftModel?
+    private var drafterState: MTPDrafterState?
+    /// Streams of the previous pass, its ids, how many of its rows the head has read for certain,
+    /// and the tokens it was given on a guess after those.
+    private var previousRows: MLXArray?
+    private var previousIds: [Int32] = []
+    private var settledRows = 0
+    private var speculated: [Int32] = []
+
+    private func loadMTP() throws {
+        guard let path = ProcessInfo.processInfo.environment["POMMIER_MTP_DIR"] ?? UserDefaults.standard.string(forKey: "POMMIER_MTP_DIR"),
+            case .text = model
+        else { return }
+        let directory = URL(fileURLWithPath: path)
+        let configData = try Data(contentsOf: directory.appendingPathComponent("config.json"))
+        let base = try JSONDecoder().decode(BaseConfiguration.self, from: configData)
+        let configuration = try JSONDecoder.json5().decode(Qwen4ExpConfiguration.self, from: configData)
+        let head = Qwen4ExpMTPDraftModel(configuration)
+        try loadWeights(
+            modelDirectory: directory, model: head, quantization: base.quantization,
+            perLayerQuantization: base.perLayerQuantization)
+        head.train(false)
+        eval(head.parameters())
+        drafter = head
+        drafterState = head.makeState(parameters: nil)
+    }
+
+    /// Gives the head each row of `rows` `[1, k, width]` with the token that followed it; returns
+    /// its draft of the token after the last one.
+    private func feed(_ rows: MLXArray, _ tokens: [Int32]) -> Int32? {
+        guard let drafter, case .text(let text) = model, var state = drafterState, !tokens.isEmpty else { return nil }
+        let started = DispatchTime.now().uptimeNanoseconds
+        let k = tokens.count
+        let all = MLXArray(tokens, [1, k])
+        state.proposalAppended = 0
+        state.seedToken = nil
+        drafter.commitDrafterState(
+            target: text, targetHidden: rows, draftTokens: all[0..., 0 ..< (k - 1)], acceptedCount: k - 1,
+            finalToken: all[0..., (k - 1)...], positionDeltas: nil, state: &state, sampler: ArgMaxSampler())
+        let guess = state.seedToken
+        state.seedToken = nil
+        state.proposalAppended = 0
+        if let guess { eval(guess, state.cache) } else { eval(state.cache) }
+        drafterState = state
+        draftCalls += 1
+        draftMicroseconds += (DispatchTime.now().uptimeNanoseconds - started) / 1000
+        return guess?.reshaped(-1).asType(.int32).asArray(Int32.self).last
+    }
+
+    /// Takes back the second row of the last two-row pass (every stage, when its draft was wrong).
+    public func rewindLastRow() throws {
+        guard case .text(let text) = model, text.stageRewind(cache: cache) else { throw StageError.cannotRewind }
+        sharing.tokens -= 1
+        sharing.marks.removeAll { $0.tokens > sharing.tokens }
+    }
+
+    /// Last stage with the head loaded: `forwardToCandidates` for one row or two, plus a draft.
+    /// `rewind`: the origin refused the second row of the previous pass (already taken back here).
+    public func forwardSpeculative(
+        ids: [Int32], rewound: Bool, streams: Data, width: Int, dtype: DType, count: Int
+    ) throws -> SpeculativeOutput {
+        guard case .text(let text) = model, drafter != nil else {
+            let top = try forwardToCandidates(ids: ids, streams: streams, width: width, dtype: dtype, count: count)
+            return SpeculativeOutput(rows: [RowCandidates(ids: top.ids, logits: top.logits)], draft: nil)
+        }
+        // 1. Settle the head on what really followed the previous pass.
+        if var rows = previousRows {
+            var truth = Array(previousIds.dropFirst())
+            if rewound {
+                rows = rows[0..., 0 ..< 1, 0...]
+                truth = []
+            }
+            truth.append(ids[0])
+            let open = Array(truth[min(settledRows, truth.count)...])
+            var same = 0
+            while same < speculated.count, same < open.count, speculated[same] == open[same] { same += 1 }
+            let extra = speculated.count - same
+            if extra > 0, var state = drafterState {
+                trimPromptCache(state.cache, numTokens: extra)
+                state.nextPosition -= extra
+                drafterState = state
+            }
+            if same < open.count {
+                _ = feed(rows[0..., (settledRows + same)..., 0...], Array(open[same...]))
+            }
+        }
+        speculated = []
+        settledRows = 0
+        // 2. The layers.
+        streamWidth = width
+        streamDType = dtype
+        let expected = ids.count * width * dtype.size
+        guard streams.count == expected else { throw StageError.badStreams(expected: expected, got: streams.count) }
+        let output = try run(ids: ids, input: MLXArray(streams, [1, ids.count, width], dtype: dtype), positions: nil)
+        // 3. The candidates of the last row, or of both rows of a two-row pass.
+        let logits = ids.count == 2 ? text.stageLogitsOfRows(streams: output) : text.stageLogits(streams: output)
+        let scores = logits.asType(.float32).reshaped(-1, logits.dim(-1))
+        let order = argSort(-scores, axis: -1)[0..., 0 ..< min(count, scores.dim(-1))]
+        let best = takeAlong(scores, order, axis: -1)
+        let top = order.asType(.int32)
+        eval(top, best, output, cache)
+        var result = SpeculativeOutput(rows: [], draft: nil)
+        for row in 0 ..< scores.dim(0) {
+            result.rows.append(RowCandidates(ids: top[row].asArray(Int32.self), logits: best[row].asArray(Float.self)))
+        }
+        // 4. Draft on the most likely continuation.
+        let tops = result.rows.map { $0.ids[0] }
+        if ids.count == 2 {
+            if tops[0] == ids[1] {
+                result.draft = feed(output, [ids[1], tops[1]])
+                speculated = [ids[1], tops[1]]
+            } else {
+                // The second row was a wrong draft and will be taken back: draft again from the first.
+                result.draft = feed(output[0..., 0 ..< 1, 0...], [tops[0]])
+                speculated = [tops[0]]
+            }
+        } else {
+            let certain = Array(ids.dropFirst())
+            result.draft = feed(output, certain + [tops[0]])
+            settledRows = certain.count
+            speculated = [tops[0]]
+        }
+        previousRows = output
+        previousIds = ids
+        return result
+    }
+
     /// Last stage: runs the layers, then returns the `count` most likely tokens with their
     /// scores (logits), best first, for the origin to draw one.
     public func forwardToCandidates(
@@ -420,7 +925,11 @@ public final class Stage {
             throw StageError.badStreams(expected: expected, got: streams.count)
         }
         let input = MLXArray(streams, [1, ids.count, width], dtype: dtype)
+        let profiling = Self.profiling
+        let started = DispatchTime.now().uptimeNanoseconds
         let output = try run(ids: ids, input: input, positions: positions)
+        if profiling { eval(output, cache) }
+        let afterLayers = DispatchTime.now().uptimeNanoseconds
         let logits: MLXArray
         switch model {
         case .text(let text): logits = text.stageLogits(streams: output).reshaped(-1)
@@ -428,10 +937,39 @@ public final class Stage {
             logits = multimodal.stageLogits(streams: output).reshaped(-1)
         }
         let scores = logits.asType(.float32)
+        if profiling { eval(scores) }
+        let afterHead = DispatchTime.now().uptimeNanoseconds
         let order = argSort(-scores)[0 ..< min(count, scores.dim(0))]
         let best = scores[order]
         let top = order.asType(.int32)
         eval(top, best, cache)
+        if profiling {
+            let done = DispatchTime.now().uptimeNanoseconds
+            profile.calls += 1
+            profile.layersMicroseconds += (afterLayers - started) / 1000
+            profile.headMicroseconds += (afterHead - afterLayers) / 1000
+            profile.pickMicroseconds += (done - afterHead) / 1000
+        }
+        return (top.asArray(Int32.self), best.asArray(Float.self))
+    }
+
+    /// The output head alone, on the streams of one row sent back by the last stage: the `count`
+    /// most likely tokens with their scores, best first. Any stage can run it: every stage loads
+    /// the final mixer and the head's weights. Touches no conversation.
+    public func candidates(streams: Data, width: Int, dtype: DType, count: Int) throws -> (ids: [Int32], logits: [Float]) {
+        let expected = width * dtype.size
+        guard streams.count == expected else { throw StageError.badStreams(expected: expected, got: streams.count) }
+        let row = MLXArray(streams, [1, 1, width], dtype: dtype)
+        let logits: MLXArray
+        switch model {
+        case .text(let text): logits = text.stageLogits(streams: row).reshaped(-1)
+        case .multimodal(let multimodal, _, _, _): logits = multimodal.stageLogits(streams: row).reshaped(-1)
+        }
+        let scores = logits.asType(.float32)
+        let order = argSort(-scores)[0 ..< min(count, scores.dim(0))]
+        let best = scores[order]
+        let top = order.asType(.int32)
+        eval(top, best)
         return (top.asArray(Int32.self), best.asArray(Float.self))
     }
 
@@ -452,6 +990,40 @@ public final class Stage {
         }
     }
 
+    /// Keeps the GPU busy with small products until `deadline` (on the calling thread). A GPU left
+    /// idle between two tokens slows down, and the next token then takes two to three times longer.
+    public static func keepWarm(until deadline: Date, size: Int = 256) {
+        let a = MLXArray.ones([size, size], dtype: .float16)
+        eval(a)
+        while Date() < deadline { eval(matmul(a, a)) }
+    }
+
+    /// Stages alive in this process: without one, `warmBurst` does nothing.
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func add(_ delta: Int) { lock.lock(); count += delta; lock.unlock() }
+    }
+    private static let liveStages = Counter()
+
+    /// One short product on the GPU, on the calling thread: repeated by a stage's thread while it
+    /// waits for its next token (see `keepWarm`).
+    public static func warmBurst() {
+        guard liveStages.value > 0 else { return }
+        let key = "pommier.warm"
+        let a: MLXArray
+        if let kept = Thread.current.threadDictionary[key] as? MLXArray {
+            a = kept
+        } else {
+            let size = Int(ProcessInfo.processInfo.environment["POMMIER_WARM_SIZE"] ?? "") ?? 64
+            a = MLXArray.ones([size, size], dtype: .float16)
+            eval(a)
+            Thread.current.threadDictionary[key] = a
+        }
+        eval(matmul(a, a))
+    }
+
     public static var activeMemoryBytes: Int { Memory.activeMemory }
     public static var peakMemoryBytes: Int { Memory.peakMemory }
     /// Starts measuring the peak again from the current use.
@@ -469,6 +1041,12 @@ public final class Stage {
             hasVisionTower(directory)
         else { return nil }
         return (Qwen3VLProcessor(configuration, tokenizer: NoTokenizer()), configuration.mergeSize)
+    }
+
+    /// The tower's spatial merge size from `vision_config` (2 when the configuration omits it).
+    private static func mergeSize(_ config: Data) -> Int {
+        let root = (try? JSONSerialization.jsonObject(with: config) as? [String: Any]) ?? [:]
+        return ((root["vision_config"] as? [String: Any])?["spatial_merge_size"] as? NSNumber)?.intValue ?? 2
     }
 
     private static func visionTokens(_ config: Data) throws -> VisionTokens {
@@ -493,15 +1071,34 @@ public final class Stage {
         }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "safetensors" }.contains { url in
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-            defer { try? handle.close() }
-            guard let prefix = try? handle.read(upToCount: 8), prefix.count == 8 else { return false }
-            let length = prefix.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
-            guard length < 100_000_000, let header = try? handle.read(upToCount: Int(length)),
-                let object = try? JSONSerialization.jsonObject(with: header) as? [String: Any]
-            else { return false }
-            return object.keys.contains(where: isVision)
+            headerNames(url).contains(where: isVision)
         }
+    }
+
+    /// The tensor names in the header of a safetensors file (nothing when it cannot be read).
+    private static func headerNames(_ url: URL) -> [String] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        guard let prefix = try? handle.read(upToCount: 8), prefix.count == 8 else { return [] }
+        let length = prefix.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+        guard length < 100_000_000, let header = try? handle.read(upToCount: Int(length)),
+            let object = try? JSONSerialization.jsonObject(with: header) as? [String: Any]
+        else { return [] }
+        return object.keys.filter { $0 != "__metadata__" }
+    }
+
+    /// The checkpoint namespaces of `directory` that hold no vision tower tensor, for a load that
+    /// reads the tower alone: the first two components of every other tensor's name, read from
+    /// the headers of the safetensors files (the weights themselves are not touched).
+    static func namespacesOutsideTheTower(_ directory: URL) -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var namespaces = Set<String>()
+        for url in files where url.pathExtension == "safetensors" {
+            for name in headerNames(url) where !visionPrefixes.contains(where: { name.hasPrefix($0) }) {
+                namespaces.insert(name.split(separator: ".").prefix(2).joined(separator: "."))
+            }
+        }
+        return namespaces.sorted()
     }
 }
 

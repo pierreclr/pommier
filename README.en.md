@@ -12,6 +12,8 @@ Pommier (French for *apple tree*) is a proof of concept in support of local, fru
 
 > **Status: early prototype, built in a day.** The engine and the numbers below are real and measured. The app works end to end on three devices: discovery, knock at the door, download, serving. Links are not encrypted yet. Do not expose it outside a network you trust.
 
+**Measurements of 15 December 2026.** Three devices on cables (MacBook Air M5 16 GB, MacBook Air M3 24 GB, iPad Air M4 12 GB) serve Qwen4-35B-A3B at 4-bit: 32 tk/s for one conversation, 93 tk/s in all for three conversations at once. The approach and the demonstration are on the project page: <https://pierreclr.github.io/pommier/>. The details of the measurements are in [docs/research/concurrent-serving-2026-12-15.md](docs/research/concurrent-serving-2026-12-15.md) (in French). The tables further down predate these measurements and keep their original conditions.
+
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
@@ -68,7 +70,7 @@ The rows above were measured with the engine alone. Through the app, from discov
 |---|---|---|---|
 | MacBook Air M5 (20 layers) + MacBook Air M3 (20 layers) | Wi-Fi | 13.8 tk/s | not broken down |
 | MacBook Air M5 (13 layers) + iPad Air M4 (17 layers) + MacBook Air M3 (10 layers) | USB-C cable, then Wi-Fi | 10.7 to 11.6 tk/s | M5 26 ms, iPad 24 ms, M3 22 ms, network 10 ms median, 74 ms at the 95th percentile |
-| Same three, with the image encoder (9 + 17 + 14 layers) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile |
+| Same three, with the image encoder (9 + 17 + 14 layers) (earlier measurement, one conversation) | USB-C cable, then Wi-Fi | 8.1 to 8.5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, network 19 ms median, 131 ms at the 95th percentile |
 
 In that last orchard a 1280 × 800 screenshot (1,036 prompt tokens) was read in 7.3 s and its text returned correctly.
 

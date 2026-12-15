@@ -16,6 +16,18 @@ final class WireProtocolTests: XCTestCase {
             ])),
         .welcome(version: 1, responder: DeviceID("node-a"), chain: [DeviceID("node-a"), DeviceID("node-b")]),
         .reset(requestID: 7),
+        .reset(requestID: 8, slot: 1),
+        .forward(requestID: 13, ids: [8], positions: [9, 9, 9], state: StageState(width: 1, dtype: .float32, bytes: Data(0..<4)),
+                 timings: [], slot: 1),
+        .forward(requestID: 14, ids: [8, 9], positions: nil, state: nil, timings: [], slot: 1),
+        .forward(requestID: 15, ids: [8], positions: nil, state: nil, timings: [], headAtOrigin: true),
+        .lastState(requestID: 16, state: StageState(width: 2, dtype: .float16, bytes: Data(0..<4)), timings: []),
+        .forward(requestID: 17, ids: [8, 9], positions: nil, state: nil, timings: [], slot: 2, mark: true),
+        .forward(requestID: 18, ids: [8], positions: [9, 9, 9], state: StageState(width: 1, dtype: .float32, bytes: Data(0..<4)),
+                 timings: [], headAtOrigin: true, mark: true),
+        .fork(requestID: 19, from: 3, to: 15, keeping: 7540),
+        .fork(requestID: 20, from: 0, to: 1, keeping: UInt32.max),
+        .forkDone(requestID: 19),
         .resetDone(requestID: 7),
         .forward(requestID: 9, ids: [1, -2, 300_000], positions: nil, state: nil, timings: []),
         .forward(requestID: 10, ids: [5, 6], positions: nil, state: StageState(width: 2, dtype: .float16, bytes: Data(0..<8)),
@@ -36,6 +48,16 @@ final class WireProtocolTests: XCTestCase {
                             stats: LinkStats(samples: 10, minimumMicroseconds: 500, medianMicroseconds: 700, p95Microseconds: 900)),
         ]),
         .probeResult(requestID: 4, measurements: []),
+        .encodeImages(requestID: 21, images: [Data([0x89, 0x50, 0x4E, 0x47]), Data(), Data(0..<200)]),
+        .encodedImages(requestID: 21, device: DeviceID("node-a"), images: [
+            EncodedImageRows(
+                sourceWidth: 4032, sourceHeight: 3024, resizedWidth: 1312, resizedHeight: 960, gridT: 1, gridH: 60, gridW: 82,
+                features: StageState(width: 2, dtype: .float16, bytes: Data(0..<12))),
+            EncodedImageRows(
+                sourceWidth: 1, sourceHeight: 1, resizedWidth: 32, resizedHeight: 32, gridT: 1, gridH: 2, gridW: 2,
+                features: StageState(width: 3, dtype: .bfloat16, bytes: Data([1, 2, 3, 4, 5, 6]))),
+        ], computeMicroseconds: 2_980_000),
+        .encodedImages(requestID: 22, device: DeviceID("node-b"), images: [], computeMicroseconds: 0),
     ]
 
     func decodeAll(_ data: Data, limits: WireLimits = .init()) throws -> [WireMessage] {
@@ -185,6 +207,63 @@ final class WireProtocolTests: XCTestCase {
         let frame = [UInt8](try WireCodec.encodeFrame(
             .forward(requestID: 1, ids: [2], positions: nil, state: StageState(width: 1, dtype: .float16, bytes: Data([7, 8])), timings: [])))
         XCTAssertEqual(frame, [26, 0, 0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0, 0, 0, 0, 2, 0, 0, 0, 7, 8, 0])
+    }
+
+    func testForkLayoutAndTheMarkFlag() throws {
+        // id, from, to, keeping.
+        let fork = [UInt8](try WireCodec.encodeFrame(.fork(requestID: 1, from: 3, to: 4, keeping: 0x0102)))
+        XCTAssertEqual(fork, [11, 0, 0, 0, 13, 1, 0, 0, 0, 3, 4, 2, 1, 0, 0])
+        let done = [UInt8](try WireCodec.encodeFrame(.forkDone(requestID: 1)))
+        XCTAssertEqual(done, [5, 0, 0, 0, 14, 1, 0, 0, 0])
+        // The mark is one more flag of a forward (16): without it the frame is version 4's.
+        let plain = [UInt8](try WireCodec.encodeFrame(.forward(requestID: 1, ids: [2], positions: nil, state: nil, timings: [])))
+        var marked = [UInt8](try WireCodec.encodeFrame(
+            .forward(requestID: 1, ids: [2], positions: nil, state: nil, timings: [], mark: true)))
+        XCTAssertEqual(marked[17], 16)
+        marked[17] = 0
+        XCTAssertEqual(marked, plain)
+        // A flag this version does not know is refused.
+        var unknown = Array(plain[4...])
+        unknown[13] = 32
+        XCTAssertThrowsError(try WireCodec.decodeBody(unknown)) { XCTAssertEqual($0 as? WireError, .invalidValue("forward flags")) }
+        // A fork cut short, or with bytes after it.
+        XCTAssertThrowsError(try WireCodec.decodeBody(Array(fork[4..<14]))) { XCTAssertEqual($0 as? WireError, .truncated) }
+        XCTAssertThrowsError(try WireCodec.decodeBody(Array(fork[4...]) + [0])) { XCTAssertEqual($0 as? WireError, .trailingBytes(1)) }
+    }
+
+    func testImageMessagesKeepTheirBytesAndRefuseFalseCounts() throws {
+        // The rows come out as they went in, byte for byte, with their number type.
+        let rows = Data((0..<(5 * 8)).map { UInt8(truncatingIfNeeded: $0 &* 37) })
+        let image = EncodedImageRows(
+            sourceWidth: 640, sourceHeight: 480, resizedWidth: 64, resizedHeight: 96, gridT: 1, gridH: 6, gridW: 4,
+            features: StageState(width: 4, dtype: .float16, bytes: rows))
+        XCTAssertEqual(image.tokenCount, 5)
+        let sent = WireMessage.encodedImages(requestID: 3, device: DeviceID("node-a"), images: [image], computeMicroseconds: 9)
+        guard case .encodedImages(_, _, let back, _)? = try decodeAll(try WireCodec.encodeFrame(sent)).first else {
+            return XCTFail("not an encodedImages")
+        }
+        XCTAssertEqual(back.first?.features.bytes, rows)
+        XCTAssertEqual(back.first?.features.dtype, .float16)
+
+        // Layout of the request: id, count, then each file's length and bytes.
+        let request = try WireCodec.encodeFrame(.encodeImages(requestID: 5, images: [Data([7, 8, 9])]))
+        XCTAssertEqual(Array(request), [13, 0, 0, 0, 15, 5, 0, 0, 0, 1, 3, 0, 0, 0, 7, 8, 9])
+
+        // More images than the limit, a count or a length beyond the frame: refused.
+        var limits = WireLimits()
+        limits.maxImages = 2
+        XCTAssertThrowsError(try WireCodec.encodeFrame(.encodeImages(requestID: 1, images: [Data(), Data(), Data()]), limits: limits))
+        XCTAssertThrowsError(try WireCodec.decodeBody([15, 1, 0, 0, 0, 3, 0, 0, 0, 0], limits: limits))
+        XCTAssertThrowsError(try WireCodec.decodeBody([15, 1, 0, 0, 0, 2, 0, 0, 0, 0])) { XCTAssertEqual($0 as? WireError, .truncated) }
+        XCTAssertThrowsError(try WireCodec.decodeBody([15, 1, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0x7F, 1])) {
+            XCTAssertEqual($0 as? WireError, .truncated)
+        }
+        XCTAssertThrowsError(try WireCodec.decodeBody([16, 1, 0, 0, 0, 1, 0, 97] + [UInt8](repeating: 0, count: 8) + [60])) {
+            XCTAssertEqual($0 as? WireError, .truncated)
+        }
+        // Images too large for one frame are refused where they are encoded.
+        XCTAssertThrowsError(try WireCodec.encodeFrame(
+            .encodeImages(requestID: 1, images: [Data(count: 2000)]), limits: WireLimits(maxFrameBytes: 1000)))
     }
 
     func testPositionsMustBeThreePerToken() throws {

@@ -26,6 +26,9 @@ final class ControlProtocolTests: XCTestCase {
                 // Dates travel at millisecond precision.
                 sentAt: Date(timeIntervalSince1970: 1_800_000_000.25))),
             .command(.assign(SliceAssignment(repo: "r", layers: 0..<2, modelLayerCount: 40))), .command(.load(spec)),
+            .command(.load(StageSpec(
+                repo: "example/model", layers: 18..<31, finalStage: false, identity: "qwen4_moe:ab", modelLayerCount: 40,
+                peerToPeer: false, visionHost: DeviceID("b")))),
             .command(.unload), .command(.delete(repo: "r")), .measure(peers: [DeviceID("x")]),
             .measurements([DeviceID("x"): LinkPath(kind: .wired, medianMilliseconds: 1.1, p95Milliseconds: 2, samples: 400)]),
             .ping, .pong, .ok, .refused(code: .notMember, message: "no"),
@@ -34,6 +37,18 @@ final class ControlProtocolTests: XCTestCase {
             let envelope = ControlEnvelope(sender: DeviceID("a"), message: message)
             XCTAssertEqual(try ControlCodec.decode(frame: try ControlCodec.encode(envelope)), envelope)
         }
+    }
+
+    func testAStageSpecWithoutAVisionHostDecodesAsBefore() throws {
+        // What a build from before the vision host sends: no key, so the origin encodes.
+        let old = #"{"repo":"example/model","layers":[2,4],"finalStage":false,"identity":"i","modelLayerCount":40,"peerToPeer":true}"#
+        let spec = try JSONDecoder().decode(StageSpec.self, from: Data(old.utf8))
+        XCTAssertNil(spec.visionHost)
+        XCTAssertEqual(spec.layers, 2..<4)
+        var hosted = spec
+        hosted.visionHost = DeviceID("b")
+        XCTAssertNotEqual(hosted, spec, "a stage loaded without the tower does not pass for one loaded with it")
+        XCTAssertEqual(try JSONDecoder().decode(StageSpec.self, from: try JSONEncoder().encode(hosted)), hosted)
     }
 
     func testFramesAreCheckedFromTheirHeader() throws {
@@ -122,6 +137,24 @@ final class ControlProtocolTests: XCTestCase {
         newer.revision = 1
         XCTAssertTrue(older.isSuperseded(by: newer))
         XCTAssertFalse(newer.isSuperseded(by: older))
+    }
+
+    func testAPlanFromABuildWithoutHopsStillDecodes() throws {
+        var plan = OrchardPlan(
+            model: "m", coordinator: DeviceID("a"), placement: Placement(model: "m", slices: []), goal: .serving,
+            phase: .serving, pipelineLayerCount: 40, modelLayerCount: 40, finalStageShortcut: false, identity: "i",
+            peerToPeer: false)
+        plan.hops = [
+            PipelineHop(
+                from: DeviceID("b"), to: DeviceID("c"), route: .relayed(via: DeviceID("a"), inbound: .wired, outbound: .wired),
+                latencyMilliseconds: 1.1)
+        ]
+        let data = try JSONEncoder().encode(plan)
+        XCTAssertEqual(try JSONDecoder().decode(OrchardPlan.self, from: data), plan)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["hops"] = nil
+        let older = try JSONDecoder().decode(OrchardPlan.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(older.hops)
     }
 
     func testFixedPeerAddressesParse() {

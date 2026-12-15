@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pommier: frugal local AI on the chips that sleep on your desk</title>
+<meta name="description" content="Most of the chips we own are idle most of the day. Pommier shares one model between three entry-level Apple devices and serves three conversations at once. What was built, what was measured, what does not work yet.">
+<link rel="alternate" hreflang="fr" href="fr/">
+<link rel="icon" href="assets/pommier-icon.svg">
+<link rel="stylesheet" href="assets/site.css">
+<script>
+// English is the default. A visitor whose browser prefers French is sent to the French page once;
+// "?lang=en" (the link from the French page) keeps them here.
+(function () {
+  if (new URLSearchParams(location.search).get('lang') === 'en') { sessionStorage.setItem('lang', 'en'); return; }
+  if (!sessionStorage.getItem('lang') && (navigator.language || '').toLowerCase().startsWith('fr')) {
+    sessionStorage.setItem('lang', 'fr'); location.replace('fr/');
+  }
+})();
+</script>
+</head>
+<body>
+<header>
+<nav><a href="https://github.com/pierreclr/pommier">Source on GitHub</a><a href="fr/" hreflang="fr" lang="fr">Français</a></nav>
+<img src="assets/pommier-icon.svg" width="72" height="72" alt="">
+<h1>Pommier</h1>
+<p class="lede">Most of the chips we own sleep most of the day. Pommier puts them to work together: one model, loaded once, shared between the Apple devices already on a desk.</p>
+<p class="meta">Proof of concept, measured on one person's own devices. Last updated 15 December 2026.</p>
+</header>
+
+<main>
+<section>
+<h2>Why</h2>
+<p>I wanted to see how far frugal AI can go. Not with a bigger machine: with what is already on my desk.</p>
+<p>Every recent laptop and tablet carries a GPU and a neural accelerator that do nothing for hours. Yet the usual answers to &ldquo;I want AI at home or at work&rdquo; are to load the same model on every machine, to buy one big machine that everyone queues for, or to send everything to a data centre.</p>
+<p>Pommier tries something else. A model is cut into slices of layers. Each device loads only its slice, and the computation travels from device to device over a cable. Nothing is loaded twice, no device is brought to its knees, nothing leaves the desk.</p>
+<p>The hardware is entry-level on purpose: the smallest MacBook Air M5 on sale, a MacBook Air M3 with more memory, an iPad Air. No Pro, no Max, no fan.</p>
+<p>A large language model is the demonstrator because it is the hard case: too big for any of these devices alone. The idea is wider than that. Smaller models (speech, images, search) are loaded today by each app on each device. They could be loaded once, on whichever chip is free, and shared by the devices around. This page only measures that on the side; the language model is what it proves.</p>
+<p>What follows is for developers: what I built, what I measured, and what does not work yet.</p>
+</section>
+
+<section>
+<h2>The setup</h2>
+<figure>
+<img src="assets/trio-architecture.svg" alt="Diagram: a MacBook Air M5 in the middle holds layers 1 to 18, the local API and the n-gram table on its SSD. It is cabled to a MacBook Air M3 holding layers 19 to 31 and to an iPad Air M4 holding layers 32 to 40 and the output head. Below, a timeline shows one device busy at a time with one conversation, and all three busy with three conversations.">
+<figcaption>What each device holds, and why three conversations cost almost nothing more than one: with one conversation, two devices out of three are waiting.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Device</th><th>Memory</th><th>Paid</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td>MacBook Air M5</td><td>16 GB</td><td>€1,100</td><td>Layers 1 to 18, local API, n-gram table on SSD</td></tr>
+<tr><td>MacBook Air M3</td><td>24 GB</td><td>€1,100 (April 2025)</td><td>Layers 19 to 31, image encoder</td></tr>
+<tr><td>iPad Air M4</td><td>12 GB</td><td>under €500, refurbished (April 2026)</td><td>Layers 32 to 40, output head</td></tr>
+</tbody>
+</table>
+<p>The model is Qwen4-35B-A3B in 4 bits: 35 billion parameters, about 20 GB, with image input. None of the three devices can serve it comfortably alone; the 24 GB Mac does it only with its GPU memory limit raised by hand, at 23 tokens per second sustained, with nothing left for anything else. No fans anywhere. One 67 W charger on the M5 powers all three through the data cables.</p>
+</section>
+
+<section>
+<h2>What was measured</h2>
+<h3>Several conversations at once</h3>
+<table>
+<thead><tr><th>Requests sent together</th><th>Tokens per second, in all</th><th>Each request takes</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>32</td><td>9.3 s</td></tr>
+<tr><td>3</td><td>93</td><td>9.6 s</td></tr>
+<tr><td>4</td><td>the fourth waits its turn</td><td></td></tr>
+</tbody>
+</table>
+<p>Three people wait as long as one. The rule is simple: one conversation in flight per device. A fourth request queues instead of slowing the others.</p>
+<h3>Real rhythm, not a benchmark loop</h3>
+<p>Nobody generates for ten minutes without a pause. With bursts of 14 seconds and 28 seconds of rest, three conversations hold 95 tokens per second in all. Run flat out for ten minutes, the same three fall to 56: the limit is heat in three fanless devices, not the network (cable hops are 0.7 to 1.3 ms).</p>
+<h3>What is left for the owner</h3>
+<p>During a burst the M5 keeps 87 % of its CPU and 23 % of its memory free; the M3 keeps 91 % and 60 %. The trio draws 26 W idle and between 27 and 54 W while serving, read on the charger (a coarse reading: the meter refreshes every 30 to 60 seconds).</p>
+<h3>Contexts</h3>
+<p>A conversation of 4,000 tokens costs about 30 MB on each device. Each device keeps sixteen conversations in memory while three generate. A client can name its conversation, and delete it when it is done. The server reports how many prompt tokens it did not have to read again, in the standard field of the OpenAI format.</p>
+</section>
+
+<section>
+<h2>The real test: coding agents</h2>
+<p>Benchmarks did not find the bugs. Plugging an open-source coding tool into the API did. Three <a href="https://opencode.ai">opencode</a> agents ran in parallel, each with a written specification and one file to produce: together, an apple tree in Three.js (<i>pommier</i> is French for apple tree).</p>
+<table>
+<thead><tr><th>Pass</th><th>What changed in Pommier</th><th>Time</th><th>Prompt tokens served from cache</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Tool calls fixed on the ring; context reused between an agent's turns</td><td>4 min 02 s</td><td>68 %</td><td>A tree, apples hidden</td></tr>
+<tr><td>2</td><td>The start of a prompt is shared between conversations</td><td>2 min 59 s</td><td>96 %</td><td>Blank page: a runtime error</td></tr>
+<tr><td>3</td><td>Same engine; agents get TypeScript, strict types and a test they must pass</td><td>1 min 57 s</td><td>95 %</td><td>A complete tree, checks green</td></tr>
+<tr><td>4</td><td>The model compares its render with a photo, three agents apply its notes</td><td>7 min 20 s</td><td></td><td>Wider crown, fallen apples</td></tr>
+<tr><td>5</td><td>A second look, this time with the facts from the test next to the image</td><td>4 min 56 s</td><td>88 %</td><td>Limbs, open crown, 47 apples</td></tr>
+<tr><td>6</td><td>A code review found two defects and the test was tightened on both; agents start together on a cold ring</td><td>11 min 59 s</td><td>86 %</td><td>Both defects fixed, checks green</td></tr>
+</tbody>
+</table>
+<div class="passes">
+<figure><img src="assets/apple-tree/reference.jpg" alt="Photo of a real apple tree heavy with red apples, with fallen apples on the grass."><figcaption>The reference photo (W.carter, Wikimedia Commons, CC0).</figcaption></figure>
+<figure><img src="assets/apple-tree/pass1.png" alt="Render: a simple low-poly tree, no apples visible."><figcaption>Pass 1.</figcaption></figure>
+<figure><img src="assets/apple-tree/pass3.png" alt="Render: a low-poly tree with a few red apples under the leaves."><figcaption>Pass 3.</figcaption></figure>
+<figure><img src="assets/apple-tree/pass4.png" alt="Render: a wider tree with several greens, apples around the crown and fallen apples on the grass."><figcaption>Pass 4.</figcaption></figure>
+<figure><img src="assets/apple-tree/pass5.png" alt="Render: a tree splitting into thick limbs under an open crown full of apples, fallen apples on mottled grass."><figcaption>Pass 5.</figcaption></figure>
+<figure><img src="assets/apple-tree/pass6.png" alt="Render: the same tree, its thick limbs now starting exactly at the top of a leaning trunk, a soft shadow at its foot."><figcaption>Pass 6.</figcaption></figure>
+</div>
+<p><a class="button" href="demo/apple-tree/">Open the tree the agents wrote</a> <a href="https://github.com/pierreclr/pommier/tree/main/docs/demo/apple-tree/src">Read their code, the specifications and the model's two critiques</a></p>
+<p>The code on that page is the agents' output, unedited: 392 lines of TypeScript. The specifications, the test and the code review were written by the orchestrator, a cloud model (Claude) that I directed. The local model did the coding.</p>
+<h3>What the test taught</h3>
+<ul>
+<li><b>Tool calls were silently lost on the ring.</b> The two markers around a tool call were dropped when tokens were turned back into text. No benchmark sends a tool call.</li>
+<li><b>An agent's second call re-read everything</b>: 16 seconds for 7,600 tokens. The client writes the model's tool call back in its own words, cut into tokens differently. The server now recognises its own turn by its text; the same call takes 0.6 seconds.</li>
+<li><b>Every agent starts with the same 7,500 tokens of tool descriptions.</b> Read three times at once, that was 26 seconds per agent. Each device now keeps a snapshot of its state at the end of the common part, and a new conversation starts from it: about one second. Agents started in the same second no longer read the same text three times: the later ones wait for the first one's snapshots. A conversation started from a snapshot gives, word for word, the answer of a full read cut at the same place.</li>
+<li><b>Thirty of the model's forty layers cannot be rewound</b>: their state only moves forward. That is why sharing a prompt start needs snapshots, and why a context cannot simply be cut back.</li>
+<li><b>A harness matters more than the model's first try.</b> Without checks, one pass out of two produced a page that ran. With types and a test, the agents read the test first, wrote less and were right.</li>
+<li><b>The model reads images through the same ring.</b> The 16 GB Mac had 8 % of its memory free with the image encoder on board, so the encoder moved to the 24 GB Mac: the image travels over the cable, is encoded there (two images, 2,200 tokens, 5 to 6 seconds) and comes back in a few hundredths of a second. It miscounted the apples in its own render (6 seen, 17 in the code, most of them hidden). Given the facts next to the image, it said so itself: the twigs are in the code but swallowed by the foliage.</li>
+</ul>
+</section>
+
+<section>
+<h2>What does not work yet</h2>
+<ul>
+<li>Sustained speed is set by heat. Ten minutes flat out costs a third of the throughput. Nothing cools these devices.</li>
+<li>The 16 GB Mac is the tight one: it hosts the first layers, the API and whatever the owner is doing.</li>
+<li>In the last pass, about one call in four read an agent's conversation again from the end of the shared start instead of from where it had stopped: 7 to 19 seconds lost each time. The cause is not found yet.</li>
+<li>Answers differ between runs when a prompt is read in different pieces: rounding in a 4-bit model. Both answers are valid; they are not identical.</li>
+<li>The layer split and the relay through the M5 are set by hand for these three devices. There is no general placement algorithm, on purpose.</li>
+<li>The quality of the 4-bit weights against the full-precision model was not measured here. The published scores of this model are for full precision.</li>
+<li>Speech to text on a Neural Engine was only measured apart (the Whisper encoder, paced like dictation, cost the ring 5 to 10 %), not integrated.</li>
+<li>The image encoder converted for the Neural Engine is slower than on the GPU (3.4 s against 1.5 s) and less accurate; it is not used.</li>
+</ul>
+<p>A dedicated GPU is faster than all of this, and it is the right tool when speed is the only goal. The point here is different: use what is already on the desk, at the power draw of a light bulb, and leave it usable.</p>
+</section>
+
+<section>
+<h2>Where this could go</h2>
+<ul>
+<li>Two conversations per pass on each device: measured at 1.1 to 1.25 times the cost of one, which would double the number of conversations in flight.</li>
+<li>Contexts condensed by the model itself in idle slots, so a conversation has no fixed length limit while working memory stays bounded.</li>
+<li>A low-priority queue for work that can wait, served only when a slot is free and the chips are cool.</li>
+<li>Admission by measurement: the origin already times every device at every token.</li>
+<li>Choosing the model from what the user expects: a level of quality, a number of tokens per second.</li>
+</ul>
+<p>Everything that runs locally is one request a data centre does not have to serve. Keep them for the work that needs them.</p>
+</section>
+</main>
+
+<footer>
+<p>Pommier is open source: <a href="https://github.com/pierreclr/pommier">github.com/pierreclr/pommier</a>. Measurements and method: <a href="https://github.com/pierreclr/pommier/tree/main/docs/research">docs/research</a>.</p>
+<p>Qwen4-35B-A3B by Alibaba (Apache 2.0), 4-bit conversion by mlx-community. opencode is an independent open-source project. Reference photo by W.carter, CC0.</p>
+</footer>
+</body>
+</html>

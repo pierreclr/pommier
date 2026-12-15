@@ -43,13 +43,13 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(Format.memory(23 * GiB / 2), "11,5 Go")
         XCTAssertEqual(Format.disk(20_180_000_000), "20,2 Go")
         XCTAssertEqual(Format.tokensPerSecond(25.44), "25,4 tk/s")
-        XCTAssertEqual(Format.layers(0..<23), "Couches 0 à 22")
+        XCTAssertEqual(Format.layers(0..<23), "Couches 1 à 23")
     }
 
     func testLayersReadInHumanNumbering() {
-        XCTAssertEqual(Format.layers(0..<23), "Layers 0 to 22")
-        XCTAssertEqual(Format.layers(5..<6), "Layer 5")
-        XCTAssertEqual(Format.layers(22..<40, of: 40), "Layers 22 to 39 of 40")
+        XCTAssertEqual(Format.layers(0..<23), "Layers 1 to 23")
+        XCTAssertEqual(Format.layers(5..<6), "Layer 6")
+        XCTAssertEqual(Format.layers(22..<40, of: 40), "Layers 23 to 40 of 40")
     }
 
     func testSpeedsPercentagesAndMilliseconds() {
@@ -551,5 +551,110 @@ final class MeasurementReportTests: XCTestCase {
         }
         XCTAssertEqual(report.issueURL.host, "github.com")
         XCTAssertTrue(report.issueURL.absoluteString.contains("/pierreclr/pommier/issues/new?title=Measurement"))
+    }
+}
+
+@MainActor
+final class MeshTests: XCTestCase {
+    override func setUp() { L10n.languageOverride = "en" }
+
+    func testNoMeshWithoutARoute() {
+        XCTAssertNil(MeshModel(snapshot: MockOrchardController(scenario: .firstLaunch).snapshot))
+        XCTAssertNil(MeshModel(snapshot: MockOrchardController(scenario: .installing).snapshot))
+        let mock = MockOrchardController(scenario: .duoRunning)
+        XCTAssertNotNil(MeshModel(snapshot: mock.snapshot))
+        mock.stop()
+        XCTAssertNil(MeshModel(snapshot: mock.snapshot))
+    }
+
+    func testDuoSharesOneLinkBothWays() throws {
+        let mesh = try XCTUnwrap(MeshModel(snapshot: MockOrchardController(scenario: .duoRunning).snapshot))
+        XCTAssertEqual(mesh.nodes.map(\.order), [1, 2])
+        XCTAssertEqual(mesh.edges.count, 1)
+        XCTAssertEqual(mesh.edges[0].label, "Wi-Fi · 4.2 ms")
+        XCTAssertEqual(mesh.edges[0].traffic, [.init(hop: 1, forward: true), .init(hop: 2, forward: false)])
+        XCTAssertEqual(mesh.legs.map(\.title), ["Desk laptop → Kitchen iPad", "Kitchen iPad → Desk laptop"])
+        XCTAssertTrue(mesh.isFlowing)
+    }
+
+    /// Two devices cabled to this one and not to each other: the hop between them is drawn on
+    /// the two cables, through this device, and never as a link of its own.
+    func testARelayedHopUsesTheTwoLinksOfTheRelay() throws {
+        let snapshot = MockOrchardController(scenario: .trioRelayed).snapshot
+        let desk = MockFixtures.deskLaptop.id, study = MockFixtures.studyDesktop.id, pad = MockFixtures.kitchenIPad.id
+        XCTAssertEqual(snapshot.hops.map(\.from), [desk, study, pad])
+        XCTAssertEqual(snapshot.hops[1].route, .relayed(via: desk, inbound: .wired, outbound: .wired))
+
+        let mesh = try XCTUnwrap(MeshModel(snapshot: snapshot))
+        XCTAssertEqual(mesh.nodes.map(\.id), [desk, study, pad])
+        XCTAssertEqual(mesh.nodes[0].caption, "This device · Layers 1 to 12 of 40")
+        XCTAssertEqual(mesh.edges.map(\.id), ["0-1", "0-2"], "no link between the study desktop and the iPad")
+        XCTAssertTrue(mesh.edges.allSatisfy { $0.kind == .wired })
+        // Hop 2 goes up the first cable and down the second one.
+        XCTAssertEqual(mesh.edges[0].traffic, [.init(hop: 1, forward: true), .init(hop: 2, forward: false)])
+        XCTAssertEqual(mesh.edges[1].traffic, [.init(hop: 2, forward: true), .init(hop: 3, forward: false)])
+        // Each cable keeps the round trip of its own direct hop; the relayed one stays on its hop.
+        XCTAssertEqual(mesh.edges.map(\.label), ["Cable · 0.4 ms", "Cable · 0.5 ms"])
+        XCTAssertEqual(mesh.legs[1].relay, "Desk laptop")
+        XCTAssertEqual(mesh.legs[1].detail, "Through Desk laptop (Cable + Cable) · 1.1 ms")
+        XCTAssertTrue(mesh.accessibilitySummary.contains("Study desktop → Kitchen iPad: Through Desk laptop"))
+    }
+
+    func testUnknownLinksAndOutsideRelaysAreSaidPlainly() throws {
+        var snapshot = MockOrchardController(scenario: .duoRunning).snapshot
+        let desk = MockFixtures.deskLaptop.id, pad = MockFixtures.kitchenIPad.id, hub = DeviceID("hub")
+        snapshot.hops = [
+            PipelineHop(from: desk, to: pad, route: .relayed(via: hub, inbound: nil, outbound: .wifi)),
+            PipelineHop(from: pad, to: desk, route: .direct(nil)),
+        ]
+        let mesh = try XCTUnwrap(MeshModel(snapshot: snapshot))
+        XCTAssertEqual(mesh.ringCount, 2)
+        XCTAssertEqual(mesh.nodes.map(\.order), [1, 2, nil])
+        XCTAssertEqual(mesh.nodes[2].caption, "Relay only")
+        XCTAssertEqual(mesh.edges.map(\.id), ["0-2", "1-2", "0-1"])
+        XCTAssertEqual(mesh.edges.map(\.label), ["Unknown link", "Wi-Fi", "Unknown link"])
+        XCTAssertEqual(mesh.legs[0].detail, "Through hub (Unknown link + Wi-Fi)")
+    }
+
+    func testSnapshotsWithoutHopsStillDecode() throws {
+        let snapshot = MockOrchardController(scenario: .trioRelayed).snapshot
+        let data = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(OrchardSnapshot.self, from: data), snapshot)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["hops"] = nil
+        let older = try JSONDecoder().decode(OrchardSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(older.hops.isEmpty)
+    }
+
+    func testNodesGoRoundClockwiseInsideTheUnitSquare() {
+        XCTAssertTrue(MeshGeometry.unitPositions(count: 0).isEmpty)
+        XCTAssertEqual(MeshGeometry.unitPositions(count: 1), [CGPoint(x: 0.5, y: 0.5)])
+        XCTAssertEqual(MeshGeometry.unitPositions(count: 2), [CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)])
+        for count in 3...6 {
+            let points = MeshGeometry.unitPositions(count: count)
+            XCTAssertEqual(points.count, count)
+            XCTAssertEqual(Set(points.map { "\(($0.x * 1000).rounded()),\(($0.y * 1000).rounded())" }).count, count)
+            XCTAssertTrue(points.allSatisfy { (-0.001...1.001).contains($0.x) && (-0.001...1.001).contains($0.y) })
+            XCTAssertEqual(points.map(\.y).min() ?? 1, 0, accuracy: 0.001)
+            XCTAssertEqual(points.map(\.x).max() ?? 0, 1, accuracy: 0.001)
+            // Shoelace sum: positive with y pointing down means clockwise on screen.
+            var area = 0.0
+            for i in 0..<count {
+                let p = points[i], q = points[(i + 1) % count]
+                area += Double(p.x * q.y - q.x * p.y)
+            }
+            XCTAssertGreaterThan(area, 0, "\(count) nodes")
+        }
+        // Three: the first on top, then bottom right, then bottom left.
+        let three = MeshGeometry.unitPositions(count: 3)
+        XCTAssertEqual(three[0].x, 0.5, accuracy: 0.001)
+        XCTAssertGreaterThan(three[1].x, three[2].x)
+    }
+
+    func testTracesStopShortOfTheNodes() throws {
+        let (p, q) = try XCTUnwrap(MeshGeometry.trimmed(from: .zero, to: CGPoint(x: 100, y: 0), inset: 30))
+        XCTAssertEqual(p.x, 30, accuracy: 0.001)
+        XCTAssertEqual(q.x, 70, accuracy: 0.001)
+        XCTAssertNil(MeshGeometry.trimmed(from: .zero, to: CGPoint(x: 50, y: 0), inset: 30))
     }
 }

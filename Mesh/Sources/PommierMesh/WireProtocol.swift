@@ -17,14 +17,29 @@ import PommierCore
 // its image tokens on a 2D grid, so every stage with attention layers needs them. Version 2 added
 // them; text-only forwards are encoded as in version 1. Version 3 added the candidates of a
 // `result`: the most likely next tokens with their scores, best first, so that the origin can
-// draw one (sampling) instead of always taking the first.
-//   last stage → origin (return channel): `result`, `resetDone`, `probeResult`
+// draw one (sampling) instead of always taking the first. Version 4 added the conversation slot
+// of a `forward` and of a `reset`: a stage keeps several conversations side by side, so that two
+// can be in flight around the ring at once. A `forward` in slot 0 is encoded as in version 3.
+// It also added the output head at the origin: a `forward` may ask the last stage for the state of
+// its last row (`lastState`) instead of a `result`, and the origin chooses the token itself.
+// Version 5 added `fork`: a new conversation that starts like another one takes a copy of their
+// common start on every stage instead of reading it again. A `forward` may ask every stage to
+// mark its conversation after the pass, as a point such a copy can start from; a `forward` that
+// does not is encoded as in version 4.
+//   origin → stage 0 → … → last stage : `fork` (one way, hop by hop, like `reset`)
+// Version 6 added the image encoder on a stage: the origin sends the image files of a prompt
+// (`encodeImages`) down the pipeline; the first stage that holds the model's vision tower encodes
+// them and answers `encodedImages` to its upstream, which relays it up to the origin like an
+// `error`. The rows travel as the tower produced them, byte for byte, with their number type.
+//   origin → stage 0 → … → the vision host : `encodeImages` (hop by hop, until a stage has the tower)
+//   the vision host → its upstream → … → origin : `encodedImages`
+//   last stage → origin (return channel): `result` or `lastState`, `resetDone`, `forkDone`, `probeResult`
 //   any stage → its upstream            : `error` (relayed up to the origin)
 //   either way on any link              : `ping` / `pong`
 
 public enum WireProtocol {
     /// Version of this protocol. A peer with another version is refused at handshake.
-    public static let version: UInt16 = 3
+    public static let version: UInt16 = 6
     /// "PMSH": first bytes of every hello, to reject a stranger speaking another protocol.
     public static let magic: [UInt8] = [0x50, 0x4D, 0x53, 0x48]
 }
@@ -38,6 +53,9 @@ public struct WireLimits: Hashable, Sendable {
     public var maxRouteHops: Int = 16
     public var maxTimings: Int = 64
     public var maxMeasurements: Int = 64
+    /// Images of one prompt. Their bytes, and the rows that come back (about 5 MiB for a
+    /// 1,240-token image in 16-bit values), must also fit in one frame.
+    public var maxImages: Int = 64
 
     public init(maxFrameBytes: Int = 128 << 20) { self.maxFrameBytes = maxFrameBytes }
 }
@@ -68,6 +86,41 @@ public struct StageState: Hashable, Sendable {
         self.width = width
         self.dtype = dtype
         self.bytes = bytes
+    }
+}
+
+/// One image a stage's vision tower encoded, as the origin needs it to place the image in a prompt.
+public struct EncodedImageRows: Hashable, Sendable {
+    /// Size of the decoded image, and the size it was resized to before patching, in pixels.
+    public var sourceWidth: Int
+    public var sourceHeight: Int
+    public var resizedWidth: Int
+    public var resizedHeight: Int
+    /// The patch grid (t, h, w) the image was cut into: the prompt's rotary positions follow it.
+    public var gridT: Int
+    public var gridH: Int
+    public var gridW: Int
+    /// One row per image placeholder of the prompt, as the tower produced them.
+    public var features: StageState
+
+    public init(
+        sourceWidth: Int, sourceHeight: Int, resizedWidth: Int, resizedHeight: Int, gridT: Int, gridH: Int, gridW: Int,
+        features: StageState
+    ) {
+        self.sourceWidth = sourceWidth
+        self.sourceHeight = sourceHeight
+        self.resizedWidth = resizedWidth
+        self.resizedHeight = resizedHeight
+        self.gridT = gridT
+        self.gridH = gridH
+        self.gridW = gridW
+        self.features = features
+    }
+
+    /// Placeholders the image takes in the prompt.
+    public var tokenCount: Int {
+        let rowBytes = features.width * features.dtype.byteSize
+        return rowBytes > 0 ? features.bytes.count / rowBytes : 0
     }
 }
 
@@ -247,10 +300,21 @@ public enum WireErrorCode: UInt16, Hashable, Sendable {
 public enum WireMessage: Hashable, Sendable {
     case hello(Hello)
     case welcome(version: UInt16, responder: DeviceID, chain: [DeviceID])
-    case reset(requestID: UInt32)
+    /// `slot`: the conversation to start again.
+    case reset(requestID: UInt32, slot: UInt8 = 0)
     case resetDone(requestID: UInt32)
-    /// `positions`: `nil`, or three values (t, h, w) per id, row by row.
-    case forward(requestID: UInt32, ids: [Int32], positions: [Int32]?, state: StageState?, timings: [StageTiming])
+    /// `positions`: `nil`, or three values (t, h, w) per id, row by row. `slot`: the conversation
+    /// the ids continue. `headAtOrigin`: the last stage answers `lastState` instead of `result`.
+    /// `mark`: every stage remembers the conversation as it is after the pass, for a later `fork`.
+    case forward(
+        requestID: UInt32, ids: [Int32], positions: [Int32]?, state: StageState?, timings: [StageTiming], slot: UInt8 = 0,
+        headAtOrigin: Bool = false, mark: Bool = false)
+    /// Slot `to` becomes a copy of the first `keeping` tokens of slot `from`'s conversation, on
+    /// every stage. `keeping` is a count slot `from` was marked at, or all it holds.
+    case fork(requestID: UInt32, from: UInt8, to: UInt8, keeping: UInt32)
+    case forkDone(requestID: UInt32)
+    /// The last stage's state after the last row of a `forward` that asked for it (one row).
+    case lastState(requestID: UInt32, state: StageState, timings: [StageTiming])
     /// `token` is the most likely next token; `candidates` holds it and the next most likely
     /// ones, best first (empty from a stage that only knows its best token).
     case result(requestID: UInt32, token: Int32, candidates: [TokenCandidate], timings: [StageTiming])
@@ -259,6 +323,12 @@ public enum WireMessage: Hashable, Sendable {
     case error(requestID: UInt32, code: WireErrorCode, device: DeviceID, message: String)
     case probe(requestID: UInt32, samples: UInt16, intervalMicroseconds: UInt32, measurements: [LinkMeasurement])
     case probeResult(requestID: UInt32, measurements: [LinkMeasurement])
+    /// The image files of one prompt (PNG, JPEG, HEIC… as received), in order, for the first stage
+    /// down the pipeline that holds the vision tower.
+    case encodeImages(requestID: UInt32, images: [Data])
+    /// The answer: one entry per image, in order, from `device`, whose tower took
+    /// `computeMicroseconds` (preprocessing included).
+    case encodedImages(requestID: UInt32, device: DeviceID, images: [EncodedImageRows], computeMicroseconds: UInt64)
 
     var typeCode: UInt8 {
         switch self {
@@ -273,6 +343,11 @@ public enum WireMessage: Hashable, Sendable {
         case .error: return 9
         case .probe: return 10
         case .probeResult: return 11
+        case .lastState: return 12
+        case .fork: return 13
+        case .forkDone: return 14
+        case .encodeImages: return 15
+        case .encodedImages: return 16
         }
     }
 }
@@ -397,6 +472,23 @@ public enum WireCodec {
         w.u32(UInt32(range.upperBound))
     }
 
+    static func encodeState(_ state: StageState, into w: inout ByteWriter) throws {
+        guard state.width >= 0, state.width <= Int(UInt32.max), state.bytes.count <= Int(UInt32.max) else {
+            throw WireError.invalidValue("state size")
+        }
+        w.u32(UInt32(state.width))
+        w.u8(state.dtype.rawValue)
+        w.u32(UInt32(state.bytes.count))
+        w.raw(state.bytes)
+    }
+
+    static func decodeState(_ r: inout ByteReader) throws -> StageState {
+        let width = Int(try r.u32())
+        guard let dtype = StateDType(rawValue: try r.u8()) else { throw WireError.invalidValue("state dtype") }
+        let byteCount = Int(try r.u32())
+        return StageState(width: width, dtype: dtype, bytes: Data(try r.take(byteCount)))  // take() checks the bytes are present
+    }
+
     static func encodeTimings(_ timings: [StageTiming], into w: inout ByteWriter, limits: WireLimits) throws {
         guard timings.count <= min(limits.maxTimings, 255) else { throw WireError.tooManyItems(timings.count) }
         w.u8(UInt8(timings.count))
@@ -458,28 +550,36 @@ public enum WireCodec {
             guard chain.count <= min(limits.maxRouteHops, 255) else { throw WireError.tooManyItems(chain.count) }
             w.u8(UInt8(chain.count))
             for id in chain { try w.string(id.rawValue, limit: limits.maxStringBytes) }
-        case .reset(let id), .resetDone(let id):
+        case .reset(let id, let slot):
             w.u32(id)
-        case .forward(let id, let ids, let positions, let state, let timings):
+            w.u8(slot)
+        case .resetDone(let id):
+            w.u32(id)
+        case .fork(let id, let from, let to, let keeping):
+            w.u32(id)
+            w.u8(from)
+            w.u8(to)
+            w.u32(keeping)
+        case .forkDone(let id):
+            w.u32(id)
+        case .forward(let id, let ids, let positions, let state, let timings, let slot, let headAtOrigin, let mark):
             w.u32(id)
             guard ids.count <= Int(UInt32.max) else { throw WireError.tooManyItems(ids.count) }
             w.u32(UInt32(ids.count))
             for token in ids { w.i32(token) }
-            // Flags: 1 = a state follows, 2 = positions follow (3 per id).
+            // Flags: 1 = a state follows, 2 = positions follow (3 per id), 4 = a slot follows them,
+            // 8 = the output head is at the origin, 16 = the stages mark the conversation after the pass.
             if let positions, positions.count != 3 * ids.count {
                 throw WireError.invalidValue("\(positions.count) positions for \(ids.count) tokens")
             }
-            w.u8((state == nil ? 0 : 1) | (positions == nil ? 0 : 2))
-            if let state {
-                guard state.width >= 0, state.width <= Int(UInt32.max), state.bytes.count <= Int(UInt32.max) else {
-                    throw WireError.invalidValue("state size")
-                }
-                w.u32(UInt32(state.width))
-                w.u8(state.dtype.rawValue)
-                w.u32(UInt32(state.bytes.count))
-                w.raw(state.bytes)
-            }
+            w.u8((state == nil ? 0 : 1) | (positions == nil ? 0 : 2) | (slot == 0 ? 0 : 4) | (headAtOrigin ? 8 : 0) | (mark ? 16 : 0))
+            if let state { try encodeState(state, into: &w) }
             for position in positions ?? [] { w.i32(position) }
+            if slot != 0 { w.u8(slot) }
+            try encodeTimings(timings, into: &w, limits: limits)
+        case .lastState(let id, let state, let timings):
+            w.u32(id)
+            try encodeState(state, into: &w)
             try encodeTimings(timings, into: &w, limits: limits)
         case .result(let id, let token, let candidates, let timings):
             w.u32(id)
@@ -509,6 +609,30 @@ public enum WireCodec {
         case .probeResult(let id, let measurements):
             w.u32(id)
             try encodeMeasurements(measurements, into: &w, limits: limits)
+        case .encodeImages(let id, let images):
+            w.u32(id)
+            guard images.count <= min(limits.maxImages, 255) else { throw WireError.tooManyItems(images.count) }
+            w.u8(UInt8(images.count))
+            for image in images {
+                guard image.count <= Int(UInt32.max) else { throw WireError.invalidValue("image size") }
+                w.u32(UInt32(image.count))
+                w.raw(image)
+            }
+        case .encodedImages(let id, let device, let images, let micros):
+            w.u32(id)
+            try w.string(device.rawValue, limit: limits.maxStringBytes)
+            w.u64(micros)
+            guard images.count <= min(limits.maxImages, 255) else { throw WireError.tooManyItems(images.count) }
+            w.u8(UInt8(images.count))
+            for image in images {
+                let sizes = [
+                    image.sourceWidth, image.sourceHeight, image.resizedWidth, image.resizedHeight, image.gridT, image.gridH,
+                    image.gridW,
+                ]
+                guard sizes.allSatisfy({ $0 >= 0 && $0 <= Int(UInt32.max) }) else { throw WireError.invalidValue("image size") }
+                for size in sizes { w.u32(UInt32(size)) }
+                try encodeState(image.features, into: &w)
+            }
         }
     }
 
@@ -528,7 +652,9 @@ public enum WireCodec {
             var chain: [DeviceID] = []
             for _ in 0..<n { chain.append(DeviceID(try r.string(limit: limits.maxStringBytes))) }
             message = .welcome(version: version, responder: responder, chain: chain)
-        case 3: message = .reset(requestID: try r.u32())
+        case 3:
+            let id = try r.u32()
+            message = .reset(requestID: id, slot: try r.u8())
         case 4: message = .resetDone(requestID: try r.u32())
         case 5:
             let id = try r.u32()
@@ -537,15 +663,9 @@ public enum WireCodec {
             ids.reserveCapacity(n)  // bounded: n × 4 bytes are present in this frame
             for _ in 0..<n { ids.append(try r.i32()) }
             let flags = try r.u8()
-            guard flags & ~3 == 0 else { throw WireError.invalidValue("forward flags") }
+            guard flags & ~31 == 0 else { throw WireError.invalidValue("forward flags") }
             var state: StageState?
-            if flags & 1 != 0 {
-                let width = Int(try r.u32())
-                guard let dtype = StateDType(rawValue: try r.u8()) else { throw WireError.invalidValue("state dtype") }
-                let byteCount = Int(try r.u32())
-                let bytes = Data(try r.take(byteCount))  // take() checks the bytes are present
-                state = StageState(width: width, dtype: dtype, bytes: bytes)
-            }
+            if flags & 1 != 0 { state = try decodeState(&r) }
             var positions: [Int32]?
             if flags & 2 != 0 {
                 let count = try r.count(3 * n, limit: Int.max, minimumItemBytes: 4)
@@ -554,8 +674,10 @@ public enum WireCodec {
                 for _ in 0..<count { list.append(try r.i32()) }
                 positions = list
             }
+            let slot = flags & 4 != 0 ? try r.u8() : 0
             message = .forward(
-                requestID: id, ids: ids, positions: positions, state: state, timings: try decodeTimings(&r, limits: limits))
+                requestID: id, ids: ids, positions: positions, state: state, timings: try decodeTimings(&r, limits: limits),
+                slot: slot, headAtOrigin: flags & 8 != 0, mark: flags & 16 != 0)
         case 6:
             let id = try r.u32()
             let token = try r.i32()
@@ -585,6 +707,39 @@ public enum WireCodec {
         case 11:
             let id = try r.u32()
             message = .probeResult(requestID: id, measurements: try decodeMeasurements(&r, limits: limits))
+        case 12:
+            let id = try r.u32()
+            let state = try decodeState(&r)
+            message = .lastState(requestID: id, state: state, timings: try decodeTimings(&r, limits: limits))
+        case 13:
+            let id = try r.u32()
+            let from = try r.u8()
+            let to = try r.u8()
+            message = .fork(requestID: id, from: from, to: to, keeping: try r.u32())
+        case 14: message = .forkDone(requestID: try r.u32())
+        case 15:
+            let id = try r.u32()
+            let n = try r.count(Int(try r.u8()), limit: limits.maxImages, minimumItemBytes: 4)
+            var images: [Data] = []
+            for _ in 0..<n {
+                let byteCount = Int(try r.u32())
+                images.append(Data(try r.take(byteCount)))  // take() checks the bytes are present
+            }
+            message = .encodeImages(requestID: id, images: images)
+        case 16:
+            let id = try r.u32()
+            let device = DeviceID(try r.string(limit: limits.maxStringBytes))
+            let micros = try r.u64()
+            let n = try r.count(Int(try r.u8()), limit: limits.maxImages, minimumItemBytes: 37)
+            var images: [EncodedImageRows] = []
+            for _ in 0..<n {
+                var sizes: [Int] = []
+                for _ in 0..<7 { sizes.append(Int(try r.u32())) }
+                images.append(EncodedImageRows(
+                    sourceWidth: sizes[0], sourceHeight: sizes[1], resizedWidth: sizes[2], resizedHeight: sizes[3],
+                    gridT: sizes[4], gridH: sizes[5], gridW: sizes[6], features: try decodeState(&r)))
+            }
+            message = .encodedImages(requestID: id, device: device, images: images, computeMicroseconds: micros)
         default:
             throw WireError.unknownMessageType(body[0])
         }

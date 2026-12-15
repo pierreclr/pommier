@@ -46,6 +46,95 @@ final class PipelineTests: XCTestCase {
         return PipelineOrigin(configuration: configuration, authorizer: authorizer ?? members, localRunner: factory)
     }
 
+    func makeVisionNode(_ id: String, layers: Range<Int>, isLast: Bool, vision: Bool, failing: Bool = false) async throws -> PipelineNode {
+        let node = PipelineNode(
+            configuration: .init(device: DeviceID(id), bindHost: "127.0.0.1", handshakeTimeout: 3, connectTimeout: 3),
+            authorizer: members
+        ) {
+            let runner = FakeRunner.make(layers: layers, isLast: isLast)
+            runner.hostsVisionTower = vision
+            runner.failsImages = failing
+            return runner
+        }
+        try await node.start()
+        return node
+    }
+
+    // MARK: - Images encoded by a stage
+
+    func testTheFirstStageWithTheTowerEncodesTheImages() async throws {
+        let files = [Data([1, 2, 3]), Data([200, 100])]
+        // The tower on the first hop, then on the last one: the request travels down to it and the
+        // rows come back up through the stages in between.
+        for towerOnFirst in [true, false] {
+            let a = try await makeVisionNode("node-a", layers: 3..<6, isLast: false, vision: towerOnFirst)
+            let b = try await makeVisionNode("node-b", layers: 6..<10, isLast: true, vision: !towerOnFirst)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            _ = try await origin.connect()
+            let encoded = try await origin.encodeImages(files)
+            XCTAssertEqual(encoded.device, DeviceID(towerOnFirst ? "node-a" : "node-b"))
+            // Bit for bit what the stage's tower produced.
+            XCTAssertEqual(encoded.images, files.map(FakeRunner.rows(of:)))
+            XCTAssertEqual(encoded.images.map(\.tokenCount), [3, 2])
+            // The pipeline still answers: the images took nothing from the conversation.
+            let expected = try referenceTokens(layers: totalLayers, prompt: prompt, maxTokens: 6)
+            let report = try await origin.generate(prompt: prompt, maxTokens: 6)
+            XCTAssertEqual(report.tokens, expected)
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+        XCTAssertEqual(ThreadChecker.shared.all, [])
+    }
+
+    func testAnImageTheStageCannotEncodeIsAnErrorAtTheOrigin() async throws {
+        let a = try await makeVisionNode("node-a", layers: 3..<6, isLast: false, vision: true, failing: true)
+        let b = try await makeVisionNode("node-b", layers: 6..<10, isLast: true, vision: false)
+        let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+        _ = try await origin.connect()
+        do {
+            _ = try await origin.encodeImages([Data([1])])
+            XCTFail("the failure of the stage must reach the caller")
+        } catch MeshError.remote(let code, let device, let message) {
+            XCTAssertEqual(code, .runnerFailed)
+            XCTAssertEqual(device, DeviceID("node-a"))
+            XCTAssertTrue(message.contains("the image could not be decoded"), message)
+        }
+        // The pipeline is still open for text.
+        let report = try await origin.generate(prompt: prompt, maxTokens: 4)
+        XCTAssertEqual(report.tokens, try referenceTokens(layers: totalLayers, prompt: prompt, maxTokens: 4))
+        await origin.shutdown()
+        await a.stop()
+        await b.stop()
+    }
+
+    func testAPipelineWithoutATowerRefusesImages() async throws {
+        let a = try await makeVisionNode("node-a", layers: 3..<6, isLast: false, vision: false)
+        let b = try await makeVisionNode("node-b", layers: 6..<10, isLast: true, vision: false)
+        let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+        _ = try await origin.connect()
+        do {
+            _ = try await origin.encodeImages([Data([1])])
+            XCTFail("no stage holds the tower")
+        } catch MeshError.remote(let code, let device, let message) {
+            XCTAssertEqual(code, .notReady)
+            XCTAssertEqual(device, DeviceID("node-b"))
+            XCTAssertTrue(message.contains("no stage of the pipeline holds the vision tower"), message)
+        }
+        await origin.shutdown()
+        await a.stop()
+        await b.stop()
+
+        // Without a remote stage there is nobody to ask.
+        let alone = makeOrigin(route: [], localLayers: 0..<3)
+        _ = try await alone.connect()
+        do {
+            _ = try await alone.encodeImages([Data([1])])
+            XCTFail("no remote stage")
+        } catch MeshError.notReady {}
+        await alone.shutdown()
+    }
+
     // MARK: - End to end
 
     func testThreeStagePipelineGeneratesTheReferenceSequence() async throws {
@@ -77,6 +166,281 @@ final class PipelineTests: XCTestCase {
         await a.stop()
         await b.stop()
         XCTAssertEqual(ThreadChecker.shared.all, [])
+    }
+
+    func testOverlappedChunksGiveTheSameStepsAsOneAtATime() async throws {
+        let chunks: [[Int32]] = [[11, 22], [33], [44, 55, 66], [77], [88, 99]]
+        var runs: [[Int32]] = []
+        for window in [1, 2, 3] {
+            let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.02)
+            let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.02)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            _ = try await origin.connect()
+            try await origin.reset()
+            let steps = try await origin.steps(chunks: chunks, window: window)
+            XCTAssertEqual(steps.count, chunks.count)
+            XCTAssertEqual(steps.map(\.timings.count), Array(repeating: 3, count: chunks.count))
+            // The conversation continues after an overlapped reading.
+            let next = try await origin.step(ids: [steps.last!.token])
+            runs.append(steps.map(\.token) + [next.token])
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+        XCTAssertEqual(runs[1], runs[0])
+        XCTAssertEqual(runs[2], runs[0])
+    }
+
+    func testHeadAtOriginGivesTheSameTokens() async throws {
+        let chunks: [[Int32]] = [[11, 22], [33], [44, 55, 66]]
+        var runs: [[Int32]] = []
+        for atOrigin in [false, true] {
+            let a = try await makeNode("node-a", layers: 3..<6, isLast: false)
+            let b = try await makeNode("node-b", layers: 6..<10, isLast: true)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            origin.headAtOrigin = atOrigin
+            _ = try await origin.connect()
+            try await origin.reset()
+            var tokens = [try await origin.steps(chunks: chunks).last!.token]
+            for _ in 0..<4 {
+                let step = try await origin.step(ids: [tokens.last!])
+                // The local head is one more timing of the origin.
+                XCTAssertEqual(step.timings.count, atOrigin ? 4 : 3)
+                tokens.append(step.token)
+            }
+            var answer: [Int32] = []
+            try await origin.interleave(slots: 2) { slot, previous in
+                guard slot == 1 else { return nil }
+                if let previous { answer.append(previous.token) }
+                return answer.count < 3 ? .init(ids: previous.map { [$0.token] } ?? [7, 8, 9], fresh: previous == nil) : nil
+            }
+            runs.append(tokens + answer)
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+        XCTAssertEqual(runs[1], runs[0])
+        XCTAssertEqual(Array(runs[0].suffix(3)), try referenceTokens(layers: 10, prompt: [7, 8, 9], maxTokens: 3))
+    }
+
+    func testInterleavedConversationsGiveTheTokensOfEachAlone() async throws {
+        let prompts: [[Int32]] = [[11, 22, 33], [44, 55], [66], [77, 88, 99, 111]]
+        let length = 6
+        var runs: [[[Int32]]] = []
+        for slots in [1, 2] {
+            let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.01)
+            let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.01)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            _ = try await origin.connect()
+            // Each slot takes the next prompt when its answer is complete.
+            var answers = [[Int32]](repeating: [], count: prompts.count)
+            var current = [Int?](repeating: nil, count: slots)
+            var nextPrompt = 0
+            try await origin.interleave(slots: slots) { slot, previous in
+                if let previous, let prompt = current[slot] {
+                    XCTAssertEqual(previous.timings.count, 3)
+                    answers[prompt].append(previous.token)
+                    if answers[prompt].count < length { return .init(ids: [previous.token]) }
+                }
+                guard nextPrompt < prompts.count else { return nil }
+                current[slot] = nextPrompt
+                nextPrompt += 1
+                return .init(ids: prompts[current[slot]!], fresh: true)
+            }
+            // Slot 0 still answers ordinary calls afterwards.
+            try await origin.reset()
+            let alone = try await origin.step(ids: prompts[0])
+            XCTAssertEqual(alone.token, answers[0][0])
+            runs.append(answers)
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+        XCTAssertEqual(runs[0].map(\.count), Array(repeating: length, count: prompts.count))
+        XCTAssertEqual(runs[1], runs[0])
+        for (prompt, answer) in zip(prompts, runs[0]) {
+            XCTAssertEqual(answer, try referenceTokens(layers: 10, prompt: prompt, maxTokens: length))
+        }
+    }
+
+    /// Independent callers, one per slot, each in its own task: the API serving several requests.
+    func testConcurrentCallersOnTheirSlotsGiveTheTokensOfEachAlone() async throws {
+        let prompts: [[Int32]] = [[11, 22, 33], [44, 55], [66]]
+        let length = 8
+        for headAtOrigin in [false, true] {
+            let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.005)
+            let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.005)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            origin.headAtOrigin = headAtOrigin
+            _ = try await origin.connect()
+            let answers = try await withThrowingTaskGroup(of: (Int, [Int32]).self) { group -> [[Int32]] in
+                for (slot, prompt) in prompts.enumerated() {
+                    group.addTask {
+                        try await origin.reset(slot: slot)
+                        var step = try await origin.step(ids: prompt, slot: slot)
+                        var tokens = [step.token]
+                        while tokens.count < length {
+                            step = try await origin.step(ids: [step.token], slot: slot)
+                            tokens.append(step.token)
+                        }
+                        return (slot, tokens)
+                    }
+                }
+                var all = [[Int32]](repeating: [], count: prompts.count)
+                for try await (slot, tokens) in group { all[slot] = tokens }
+                return all
+            }
+            for (prompt, answer) in zip(prompts, answers) {
+                XCTAssertEqual(answer, try referenceTokens(layers: 10, prompt: prompt, maxTokens: length))
+            }
+            // A prompt read in overlapping chunks on one slot while another slot generates.
+            async let chunked = origin.steps(chunks: [[11], [22], [33]], window: 2, slot: 2)
+            try await origin.reset(slot: 1)
+            let other = try await origin.step(ids: prompts[1], slot: 1)
+            let read = try await chunked
+            XCTAssertEqual(read.count, 3)
+            XCTAssertEqual(other.token, answers[1][0])
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+    }
+
+    /// Reads `prompt` into `slot` then generates: `length` tokens in all.
+    func answer(_ origin: PipelineOrigin, _ prompt: [Int32], slot: Int, length: Int) async throws -> [Int32] {
+        var step = try await origin.step(ids: prompt, slot: slot)
+        var tokens = [step.token]
+        while tokens.count < length {
+            step = try await origin.step(ids: [step.token], slot: slot)
+            tokens.append(step.token)
+        }
+        return tokens
+    }
+
+    /// A prompt that starts like one being read takes its copy as soon as the mark is there,
+    /// while the stages still read the rest of the source.
+    func testACopyIsTakenWhileTheSourceStillReads() async throws {
+        let shared: [Int32] = [11, 22, 33, 44]
+        let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.02)
+        let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.02)
+        let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+        _ = try await origin.connect()
+        try await origin.reset(slot: 0)
+        let (marked, signal) = AsyncStream<Void>.makeStream()
+        async let reading = origin.steps(
+            chunks: [[11, 22], [33, 44], [55], [56], [57], [58]], window: 2, slot: 0, marking: [1],
+            onStep: { if $0 == 1 { signal.finish() } })
+        for await _ in marked {}
+        try await origin.fork(from: 0, to: 1, keeping: 4)
+        let forked = try await answer(origin, [66, 77], slot: 1, length: 4)
+        XCTAssertEqual(forked, try referenceTokens(layers: totalLayers, prompt: shared + [66, 77], maxTokens: 4))
+        // The source read on meanwhile and answers as if nothing had happened.
+        var first = [try await reading[5].token]
+        for _ in 0..<3 { first.append(try await origin.step(ids: [first.last!], slot: 0).token) }
+        XCTAssertEqual(first, try referenceTokens(layers: totalLayers, prompt: shared + [55, 56, 57, 58], maxTokens: 4))
+        await origin.shutdown()
+        await a.stop()
+        await b.stop()
+    }
+
+    func testAForkedConversationReadsOnlyWhatDiffers() async throws {
+        let shared: [Int32] = [11, 22, 33, 44]
+        for window in [1, 2] {
+            FakeRunner.forkLog.clear()
+            let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.005)
+            let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.005)
+            let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+            _ = try await origin.connect()
+            // Slot 0 reads its prompt in chunks, marked after the tokens another prompt shares, then answers.
+            try await origin.reset(slot: 0)
+            var done: [Int] = []
+            let read = try await origin.steps(
+                chunks: [[11, 22], [33, 44], [55]], window: window, slot: 0, marking: [1], onStep: { done.append($0) })
+            // Each chunk is reported once every stage has read it, in order.
+            XCTAssertEqual(done, [0, 1, 2])
+            var first = [read[2].token]
+            for _ in 0..<3 { first.append(try await origin.step(ids: [first.last!], slot: 0).token) }
+            XCTAssertEqual(first, try referenceTokens(layers: totalLayers, prompt: shared + [55], maxTokens: 4))
+
+            // Slot 1 holds another conversation; it becomes a copy of slot 0's first four tokens.
+            try await origin.reset(slot: 1)
+            _ = try await origin.step(ids: [1, 2, 3, 4, 5, 6, 7], slot: 1)
+            try await origin.fork(from: 0, to: 1, keeping: 4)
+            for layers in [0..<3, 3..<6, 6..<10] {
+                XCTAssertEqual(FakeRunner.forkLog.calls(layers), [[0, 1, 4]], "\(layers)")
+            }
+            let forked = try await answer(origin, [66, 77], slot: 1, length: 4)
+            XCTAssertEqual(forked, try referenceTokens(layers: totalLayers, prompt: shared + [66, 77], maxTokens: 4))
+            // The source goes on as if nothing had happened.
+            var more = first
+            for _ in 0..<3 { more.append(try await origin.step(ids: [more.last!], slot: 0).token) }
+            XCTAssertEqual(more, try referenceTokens(layers: totalLayers, prompt: shared + [55], maxTokens: 7))
+            // The copy kept the mark: a third conversation starts from the copy.
+            try await origin.fork(from: 1, to: 2, keeping: 4)
+            let third = try await answer(origin, [88], slot: 2, length: 3)
+            XCTAssertEqual(third, try referenceTokens(layers: totalLayers, prompt: shared + [88], maxTokens: 3))
+            // A slot goes back to its own mark: what it read and generated beyond it is dropped.
+            try await origin.fork(from: 0, to: 0, keeping: 4)
+            let again = try await answer(origin, [99], slot: 0, length: 3)
+            XCTAssertEqual(again, try referenceTokens(layers: totalLayers, prompt: shared + [99], maxTokens: 3))
+
+            // A length the source was not marked at is refused by the first stage asked, here the local one.
+            do {
+                try await origin.fork(from: 0, to: 3, keeping: 3)
+                XCTFail("copied from a length that was not marked")
+            } catch let error as MeshError {
+                guard case .protocolViolation = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertTrue(origin.isConnected)
+            await origin.shutdown()
+            await a.stop()
+            await b.stop()
+        }
+        XCTAssertEqual(ThreadChecker.shared.all, [])
+    }
+
+    func testAStageThatCannotForkIsNamedAndTheSlotReadsThePromptWhole() async throws {
+        FakeRunner.forkLog.clear()
+        let a = try await makeNode("node-a", layers: 3..<6, isLast: false)
+        // The last stage copies nothing.
+        let b = PipelineNode(
+            configuration: .init(device: DeviceID("node-b"), bindHost: "127.0.0.1", handshakeTimeout: 3, connectTimeout: 3),
+            authorizer: members
+        ) {
+            let runner = FakeRunner.make(layers: 6..<10, isLast: true)
+            runner.refusesForks = true
+            return runner
+        }
+        try await b.start()
+        let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+        _ = try await origin.connect()
+        try await origin.reset(slot: 0)
+        _ = try await origin.step(ids: [11, 22, 33, 44], slot: 0, mark: true)
+        let first = try await origin.step(ids: [55], slot: 0)
+        do {
+            try await origin.fork(from: 0, to: 1, keeping: 4)
+            XCTFail("the copy was refused by the last stage")
+        } catch let error as MeshError {
+            guard case .remote(let code, let device, let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(code, .runnerFailed)
+            XCTAssertEqual(device, DeviceID("node-b"))
+            XCTAssertTrue(message.contains("fork"), message)
+        }
+        // The stages before it made the copy.
+        XCTAssertEqual(FakeRunner.forkLog.calls(0..<3), [[0, 1, 4]])
+        XCTAssertEqual(FakeRunner.forkLog.calls(3..<6), [[0, 1, 4]])
+        XCTAssertEqual(FakeRunner.forkLog.calls(6..<10), [])
+        // The pipeline is still up: the slot starts again and reads its whole prompt.
+        XCTAssertTrue(origin.isConnected)
+        try await origin.reset(slot: 1)
+        let whole = try await answer(origin, [11, 22, 33, 44, 66, 77], slot: 1, length: 4)
+        XCTAssertEqual(whole, try referenceTokens(layers: totalLayers, prompt: [11, 22, 33, 44, 66, 77], maxTokens: 4))
+        // And the source is as it was.
+        let next = try await origin.step(ids: [first.token], slot: 0)
+        XCTAssertEqual([first.token, next.token], try referenceTokens(layers: totalLayers, prompt: [11, 22, 33, 44, 55], maxTokens: 2))
+        await origin.shutdown()
+        await a.stop()
+        await b.stop()
     }
 
     func testImagePositionsReachEveryStage() async throws {

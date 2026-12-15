@@ -34,9 +34,23 @@ import Foundation
 // |                                             |   temperature 0 always takes the most likely token  |
 // | min_p, frequency_penalty,                   | ignored. Values other than the neutral default are  |
 // |   repetition_penalty                        |   listed in the `X-Pommier-Ignored` response header |
+// | prompt_cache_key (string, up to 256 bytes)  | honoured: requests with the same key go back to the |
+// |                                             |   context kept for it, when it is idle              |
 // | model                                       | ignored: one model is served; responses name it     |
 // | user, metadata, store, service_tier,        | ignored                                             |
 // |   parallel_tool_calls, prediction, others   |                                                     |
+//
+// Responses report the prompt tokens that were not read again in
+// `usage.prompt_tokens_details.cached_tokens`.
+//
+// Kept contexts are released with:
+//
+// | Endpoint                    | Effect                                                              |
+// |-----------------------------|---------------------------------------------------------------------|
+// | DELETE /v1/contexts/{key}   | frees the idle context kept for that `prompt_cache_key`             |
+// | DELETE /v1/contexts         | frees every idle context                                            |
+//
+// Both answer `{"released": N}`; a context whose request is still generating is not touched.
 
 /// The sampling parameters a request set; the others come from the server's defaults.
 struct SamplingRequest: Equatable {
@@ -64,6 +78,8 @@ struct ChatPlan {
     var maxTokens: Int?
     var stop: [String]
     var sampling = SamplingRequest()
+    /// `prompt_cache_key`: names the conversation, so its next turn finds its context.
+    var cacheKey: String?
     /// Sampling parameters that were set but are not honoured.
     var ignored: [String]
 }
@@ -76,6 +92,7 @@ struct CompletionPlan {
     var maxTokens: Int?
     var stop: [String]
     var sampling = SamplingRequest()
+    var cacheKey: String?
     var ignored: [String]
 }
 
@@ -159,6 +176,7 @@ enum RequestParsing {
             maxTokens: maxTokens,
             stop: stop,
             sampling: try sampling(body, prefix: ""),
+            cacheKey: try cacheKey(body),
             ignored: ignoredSampling(body)
         )
     }
@@ -374,6 +392,7 @@ enum RequestParsing {
             maxTokens: try tokenLimit(body, keys: ["max_tokens"]),
             stop: try stopSequences(body["stop"], param: "stop"),
             sampling: try sampling(body, prefix: ""),
+            cacheKey: try cacheKey(body),
             ignored: ignoredSampling(body)
         )
     }
@@ -589,6 +608,15 @@ enum RequestParsing {
         if let seed = try integer("seed", atLeast: Int.min) { request.seed = UInt64(bitPattern: Int64(seed)) }
         if request.topP == 0 { request.topP = nil; request.temperature = 0 }  // nothing but the best token
         return request
+    }
+
+    /// `prompt_cache_key`, bounded: it ends up in a URL (`DELETE /v1/contexts/{key}`).
+    static func cacheKey(_ body: JSONValue) throws -> String? {
+        guard let key = try optionalString(body["prompt_cache_key"], param: "prompt_cache_key"), !key.isEmpty else { return nil }
+        guard key.utf8.count <= 256 else {
+            throw APIError.invalidRequest("'prompt_cache_key' must be at most 256 bytes long.", param: "prompt_cache_key")
+        }
+        return key
     }
 
     /// Sampling parameters that are not honoured, set to something other than their neutral value.

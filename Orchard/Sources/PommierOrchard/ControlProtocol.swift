@@ -155,8 +155,18 @@ public struct StageSpec: Codable, Hashable, Sendable {
     public var modelLayerCount: Int
     /// Peer-to-peer Wi-Fi on the pipeline links (only when the chosen path needs it).
     public var peerToPeer: Bool
+    /// The device of the ring that holds the model's vision tower and encodes the images. The
+    /// stage of that device loads the tower beside its layers, and fails to load when its model
+    /// directory lacks it; the origin, when it is another device, does not load its own. A stage
+    /// reported as loaded with this spec therefore has the tower. `nil`: the origin encodes when
+    /// its directory holds the tower.
+    public var visionHost: DeviceID?
 
-    public init(repo: String, layers: Range<Int>, finalStage: Bool, identity: String, modelLayerCount: Int, peerToPeer: Bool) {
+    public init(
+        repo: String, layers: Range<Int>, finalStage: Bool, identity: String, modelLayerCount: Int, peerToPeer: Bool,
+        visionHost: DeviceID? = nil
+    ) {
+        self.visionHost = visionHost
         self.repo = repo
         self.layers = layers
         self.finalStage = finalStage

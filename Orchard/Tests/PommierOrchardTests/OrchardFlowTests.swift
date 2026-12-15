@@ -156,6 +156,12 @@ final class CoordinationTests: XCTestCase {
         XCTAssertNil(b.snapshot.apiEndpoint, "only the origin serves the endpoint")
         let quiet = await orchard.settle { b.snapshot.servedBy == a.me }
         XCTAssertTrue(quiet)
+        // The ring, hop by hop, reaches every member with the plan: a → b → c → a, all direct here.
+        let ring = await orchard.settle { b.snapshot.hops.count == 3 && b.snapshot.hops == a.snapshot.hops }
+        XCTAssertTrue(ring)
+        XCTAssertEqual(a.snapshot.hops.map(\.from), [a.me, b.me, c.me])
+        XCTAssertEqual(a.snapshot.hops.map(\.to), [b.me, c.me, a.me])
+        XCTAssertTrue(a.snapshot.hops.allSatisfy { if case .direct = $0.route { return true } else { return false } })
         XCTAssertFalse(orchard.world.network.transport(for: a.me).isBrowsing, "no browsing while serving")
         XCTAssertFalse(orchard.world.network.transport(for: c.me).isBrowsing, "no browsing while hosting a stage")
         let endpoint = try XCTUnwrap(a.snapshot.apiEndpoint)
@@ -227,6 +233,83 @@ final class CoordinationTests: XCTestCase {
         let installed = await orchard.settle { self.phase(a) == .installed }
         XCTAssertTrue(installed)
         XCTAssertEqual(orchard.world.installers[DeviceID("b")]?.installCalls.count, 2)
+        await orchard.shutdownAll()
+    }
+
+    func testTheVisionTowerMovesToTheHostTheIntentNames() async throws {
+        let orchard = try await threeDevices()
+        let a = orchard.c("a"), b = orchard.c("b")
+        let origin = try XCTUnwrap(orchard.world.origins[a.me])
+        let hostB = try XCTUnwrap(orchard.world.stageHosts[b.me])
+        let hostC = try XCTUnwrap(orchard.world.stageHosts[DeviceID("c")])
+
+        // Without the intent nothing names a host: the origin encodes if its directory has a tower.
+        a.start(model: repo)
+        var serving = await orchard.settle { self.phase(a) == .serving }
+        XCTAssertTrue(serving)
+        XCTAssertNil(a.persisted.plan?.visionHost)
+        XCTAssertEqual(origin.specs.map(\.visionHost), [nil])
+        XCTAssertEqual(hostB.specs.map(\.visionHost), [nil])
+        a.stop()
+        _ = await orchard.settle { self.phase(a) == .installed }
+
+        // `vision b`: the plan names b, b loads the tower with its layers and reports that stage as
+        // loaded, the origin is opened knowing that another device encodes (it loads no tower).
+        a.devVision("b")
+        a.start(model: repo)
+        serving = await orchard.settle { self.phase(a) == .serving }
+        XCTAssertTrue(serving)
+        XCTAssertEqual(a.persisted.plan?.visionHost, b.me)
+        let everywhere = await orchard.settle { b.persisted.plan?.visionHost == b.me }
+        XCTAssertTrue(everywhere, "every member holds the plan with the vision host")
+        XCTAssertEqual(hostB.specs.last?.visionHost, b.me)
+        XCTAssertEqual(hostB.specs.last?.layers, 2..<4)
+        XCTAssertEqual(hostC.specs.last?.visionHost, b.me, "the other stages know who encodes, and load no tower")
+        XCTAssertEqual(origin.specs.last?.visionHost, b.me)
+        XCTAssertEqual(origin.specs.last?.layers, 0..<2)
+        // What b tells the others: its stage is loaded with the tower.
+        guard case .loaded(let reported, _)? = a.report(of: b.me)?.stage else { return XCTFail("b reports no loaded stage") }
+        XCTAssertEqual(reported.visionHost, b.me)
+        a.stop()
+        _ = await orchard.settle { self.phase(a) == .installed }
+
+        // A device that hosts no layers cannot hold the tower: the intent is ignored.
+        a.devVision("nobody")
+        a.start(model: repo)
+        serving = await orchard.settle { self.phase(a) == .serving }
+        XCTAssertTrue(serving)
+        XCTAssertNil(a.persisted.plan?.visionHost)
+        a.stop()
+        _ = await orchard.settle { self.phase(a) == .installed }
+
+        // `vision here`: this device must hold the tower; `vision off`: back to the default.
+        a.devVision("here")
+        a.start(model: repo)
+        serving = await orchard.settle { self.phase(a) == .serving }
+        XCTAssertTrue(serving)
+        XCTAssertEqual(origin.specs.last?.visionHost, a.me)
+        a.stop()
+        _ = await orchard.settle { self.phase(a) == .installed }
+        a.devVision("off")
+        a.start(model: repo)
+        serving = await orchard.settle { self.phase(a) == .serving }
+        XCTAssertTrue(serving)
+        XCTAssertNil(origin.specs.last?.visionHost)
+        await orchard.shutdownAll()
+    }
+
+    func testAVisionHostWithoutTheTowerFilesFailsWithItsMessage() async throws {
+        let orchard = try await threeDevices()
+        let a = orchard.c("a"), b = orchard.c("b")
+        orchard.world.stageHosts[b.me]?.lacksVisionFiles = true
+        a.devVision("b")
+        a.start(model: repo)
+        let failed = await orchard.settle { if case .failed = self.phase(a) { return true } else { return false } }
+        XCTAssertTrue(failed)
+        guard case .failed(let message)? = phase(a) else { return XCTFail() }
+        XCTAssertTrue(message.contains("lacks the vision tower"), message)
+        XCTAssertNil(a.snapshot.apiEndpoint, "no endpoint that would answer images without their encoder")
+        XCTAssertTrue(orchard.world.origins[a.me]?.specs.isEmpty == true, "the origin does not open a pipeline without its vision host")
         await orchard.shutdownAll()
     }
 

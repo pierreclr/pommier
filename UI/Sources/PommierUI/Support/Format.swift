@@ -51,22 +51,22 @@ public enum Format {
         trf("%@ ms", number(value, digits: value < 10 ? 1 : 0))
     }
 
-    /// Human numbering of a layer range: `0..<23` reads "Layers 0 to 22".
+    /// Human numbering of a layer range, counted from 1: `0..<23` reads "Layers 1 to 23".
     public static func layers(_ range: Range<Int>) -> String {
         if range.count <= 1 {
-            return trf("Layer %@", String(range.lowerBound))
+            return trf("Layer %@", String(range.lowerBound + 1))
         }
-        return trf("Layers %@ to %@", String(range.lowerBound), String(range.upperBound - 1))
+        return trf("Layers %@ to %@", String(range.lowerBound + 1), String(range.upperBound))
     }
 
-    /// Same, with the model's total ("Layers 0 to 22 of 40").
+    /// Same, with the model's total ("Layers 1 to 23 of 40"), so the last device ends on the total.
     public static func layers(_ range: Range<Int>, of total: Int?) -> String {
         guard let total else { return layers(range) }
         if range.count <= 1 {
-            return trf("Layer %@ of %@", String(range.lowerBound), String(total))
+            return trf("Layer %@ of %@", String(range.lowerBound + 1), String(total))
         }
         return trf(
-            "Layers %@ to %@ of %@", String(range.lowerBound), String(range.upperBound - 1),
+            "Layers %@ to %@ of %@", String(range.lowerBound + 1), String(range.upperBound),
             String(total))
     }
 }

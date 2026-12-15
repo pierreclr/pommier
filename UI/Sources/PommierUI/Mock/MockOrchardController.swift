@@ -7,6 +7,9 @@ public enum MockScenario: String, CaseIterable, Identifiable, Sendable {
     case duoRunning
     /// Three devices running, one knocking, one nearby that is not compatible.
     case trioKnocking
+    /// Three devices running, two cabled to this one and none to each other: the hop between
+    /// them goes through this device.
+    case trioRelayed
     /// Three members; the placement leaves the slowest-linked one out because two suffice.
     case memberLeftOut
     /// A model larger than the memory lent across the orchard.
@@ -26,6 +29,7 @@ public enum MockScenario: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .duoRunning: return tr("Duo running a model")
         case .trioKnocking: return tr("Trio, one device knocking")
+        case .trioRelayed: return tr("Trio, one hop relayed")
         case .memberLeftOut: return tr("One member not needed")
         case .modelTooLarge: return tr("Model too large")
         case .deviceUnreachable: return tr("Device out of reach")
@@ -212,6 +216,7 @@ public final class MockOrchardController: OrchardController {
             next.devices[i].usedMemoryBytes = 0
         }
         next.apiEndpoint = nil
+        next.hops = []
         snapshot = next
     }
 
@@ -334,10 +339,36 @@ public final class MockOrchardController: OrchardController {
                 snapshot.devices[i].activity = .idle
             }
         }
+        snapshot.hops = loadWeights ? hops(for: placement, in: snapshot) : []
+    }
+
+    /// The ring of a placement as the real controller would route it: every hop direct, except
+    /// between two devices that are each cabled to this one and so reach each other through it.
+    static func hops(for placement: Placement, in snapshot: OrchardSnapshot) -> [PipelineHop] {
+        let ring = placement.slices.map(\.device)
+        guard ring.count > 1 else { return [] }
+        func state(_ id: DeviceID) -> DeviceState? { snapshot.devices.first { $0.id == id } }
+        return ring.indices.map { index in
+            let from = ring[index], to = ring[(index + 1) % ring.count]
+            if from == snapshot.thisDevice || to == snapshot.thisDevice {
+                let other = state(from == snapshot.thisDevice ? to : from)
+                return PipelineHop(
+                    from: from, to: to, route: .direct(other?.link), latencyMilliseconds: other?.latencyMilliseconds)
+            }
+            let a = state(from), b = state(to)
+            let sum = (a?.latencyMilliseconds ?? 0) + (b?.latencyMilliseconds ?? 0)
+            if a?.link == .wired, b?.link == .wired {
+                return PipelineHop(
+                    from: from, to: to, route: .relayed(via: snapshot.thisDevice, inbound: .wired, outbound: .wired),
+                    latencyMilliseconds: sum + 0.2)
+            }
+            return PipelineHop(from: from, to: to, route: .direct(.wifi), latencyMilliseconds: sum)
+        }
     }
 
     static func clearPlacement(_ snapshot: inout OrchardSnapshot) {
         snapshot.placement = nil
+        snapshot.hops = []
         for i in snapshot.models.indices { snapshot.models[i].isRunning = false }
         for i in snapshot.devices.indices {
             snapshot.devices[i].layers = nil
@@ -414,6 +445,16 @@ public final class MockOrchardController: OrchardController {
             devices.append(
                 DeviceState(
                     info: MockFixtures.atticDesktop, membership: .discovered, link: .wifi, lentMemoryBytes: 0))
+            var s = OrchardSnapshot(thisDevice: this, devices: devices, models: models())
+            run(&s)
+            return (s, nil)
+
+        case .trioRelayed:
+            let devices = [
+                member(MockFixtures.deskLaptop, link: .thisDevice, lent: 10 * MockFixtures.GiB),
+                member(MockFixtures.studyDesktop, link: .wired, lent: 16 * MockFixtures.GiB, latency: 0.4),
+                member(MockFixtures.kitchenIPad, link: .wired, lent: 17 * MockFixtures.GiB / 2, latency: 0.5),
+            ]
             var s = OrchardSnapshot(thisDevice: this, devices: devices, models: models())
             run(&s)
             return (s, nil)

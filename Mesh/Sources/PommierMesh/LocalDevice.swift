@@ -10,7 +10,7 @@ import PommierCore
 ///   kill limit). The recommended default is the maximum: Pommier runs in the
 ///   foreground on an iPad, so no other app is competing for that memory.
 /// - **macOS**: a 16 GB MacBook Air stays healthy with about 9 to 10 GB of weights and gets tight
-///   at 11.6 GB, which still runs. The maximum keeps a reserve of **32.5 % of physical memory,
+///   at 11.6 GB, which still runs. The maximum keeps a reserve of **32.4 % of physical memory,
 ///   capped at 16 GiB** (11.6 GB on 16 GB, 17.4 GB on 24 GB, 112 GiB on 128 GiB). The
 ///   recommended default is **58 %** of physical memory (10.0 GB on 16 GB), at most the maximum.
 ///
@@ -19,7 +19,9 @@ public enum LendableMemoryPolicy {
     public enum Platform: String, Sendable { case macOS, iPadOS }
 
     public static let iPadMaximumFraction = 0.74
-    public static let macReserveFraction = 0.325
+    /// 32.4 % and not 32.5 %: on a 16 GB Mac the 23rd layer of the default model, with the runtime
+    /// overhead, needs 11.607 GB; at 32.5 % the pair of a 16 GB Mac and a 12 GB iPad was refused for 10 MB.
+    public static let macReserveFraction = 0.324
     public static let macReserveCapBytes: UInt64 = 16 << 30
     public static let macRecommendedFraction = 0.58
 

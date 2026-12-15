@@ -107,12 +107,16 @@ public struct GenerationRequest: Sendable, Equatable {
     public var images: [PromptImage]
     /// How to draw each token.
     public var sampling: Sampling
+    /// The request's `prompt_cache_key`: requests with the same key belong to one conversation,
+    /// and the generator serves them from the context it kept for that key when it can.
+    public var cacheKey: String?
 
     public init(
         promptTokenIDs: [Int], maxTokens: Int, stopTokenIDs: Set<Int>, images: [PromptImage] = [],
-        sampling: Sampling = .greedy
+        sampling: Sampling = .greedy, cacheKey: String? = nil
     ) {
         self.sampling = sampling
+        self.cacheKey = cacheKey
         self.promptTokenIDs = promptTokenIDs
         self.maxTokens = maxTokens
         self.stopTokenIDs = stopTokenIDs
@@ -144,14 +148,19 @@ public struct GenerationMeasurements: Sendable, Equatable {
     /// Tokens actually read for the prompt, image placeholders expanded. When `nil`, the server
     /// reports the length of `GenerationRequest.promptTokenIDs`.
     public var promptTokens: Int?
+    /// Prompt tokens that were not read again, because the generator still held the context of
+    /// that start of the prompt. When `nil`, the server reports 0.
+    public var cachedPromptTokens: Int?
 
     public init(
         promptReadSeconds: Double,
         tokensPerSecond: Double,
         devices: [DeviceTiming] = [],
         networkMillisecondsPerToken: Double? = nil,
-        promptTokens: Int? = nil
+        promptTokens: Int? = nil,
+        cachedPromptTokens: Int? = nil
     ) {
+        self.cachedPromptTokens = cachedPromptTokens
         self.promptReadSeconds = promptReadSeconds
         self.tokensPerSecond = tokensPerSecond
         self.devices = devices
@@ -183,4 +192,33 @@ public enum GenerationEvent: Sendable, Equatable {
 /// - A failure is reported by finishing the stream with an error.
 public protocol TextGenerating: Sendable {
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>
+    /// How many requests this generator can serve at once right now, when it knows; `nil` leaves
+    /// it to `ServerConfiguration.maxConcurrentGenerations`.
+    func concurrentGenerations() async -> Int?
+    /// The contexts (conversations whose prompt is kept in memory, ready for their next turn)
+    /// this generator holds now, when it keeps any; `nil` when it keeps none between requests.
+    func contextUsage() async -> ContextUsage?
+    /// Frees the idle contexts that requests with this `prompt_cache_key` left behind, and
+    /// returns how many were freed. A context whose request is still generating is not touched.
+    func releaseContexts(key: String) async -> Int
+    /// Frees every idle context, and returns how many were freed.
+    func releaseIdleContexts() async -> Int
+}
+
+/// How many contexts a generator holds, out of how many it can keep.
+public struct ContextUsage: Sendable, Equatable {
+    public var held: Int
+    public var limit: Int
+
+    public init(held: Int, limit: Int) {
+        self.held = held
+        self.limit = limit
+    }
+}
+
+extension TextGenerating {
+    public func concurrentGenerations() async -> Int? { nil }
+    public func contextUsage() async -> ContextUsage? { nil }
+    public func releaseContexts(key: String) async -> Int { 0 }
+    public func releaseIdleContexts() async -> Int { 0 }
 }

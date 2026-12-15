@@ -59,7 +59,12 @@ struct EndpointSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                NetworkLine(snapshot: snapshot)
+                // While a model runs, the mesh as it is used replaces the per-device links.
+                if let mesh = MeshModel(snapshot: snapshot) {
+                    MeshView(model: mesh)
+                } else {
+                    NetworkLine(snapshot: snapshot)
+                }
 
                 if case .ready(let url, let modelID, _) = APIStatus(snapshot: snapshot) {
                     Button {

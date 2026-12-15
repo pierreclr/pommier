@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pommier : de l'IA locale et frugale sur les puces qui dorment sur le bureau</title>
+<meta name="description" content="La plupart de nos puces dorment presque toute la journée. Pommier partage un modèle entre trois appareils Apple d'entrée de gamme et sert trois conversations à la fois. Ce qui a été construit, ce qui a été mesuré, ce qui ne marche pas encore.">
+<link rel="alternate" hreflang="en" href="../?lang=en">
+<link rel="icon" href="../assets/pommier-icon.svg">
+<link rel="stylesheet" href="../assets/site.css">
+<script>sessionStorage.setItem('lang', 'fr');</script>
+</head>
+<body>
+<header>
+<nav><a href="https://github.com/pierreclr/pommier">Code source sur GitHub</a><a href="../?lang=en" hreflang="en" lang="en">English</a></nav>
+<img src="../assets/pommier-icon.svg" width="72" height="72" alt="">
+<h1>Pommier</h1>
+<p class="lede">La plupart de nos puces dorment presque toute la journée. Pommier les fait travailler ensemble : un modèle, chargé une seule fois, partagé entre les appareils Apple déjà posés sur le bureau.</p>
+<p class="meta">Preuve de concept, mesurée sur les appareils d'une seule personne. Dernière mise à jour le 15 décembre 2026.</p>
+</header>
+
+<main>
+<section>
+<h2>Pourquoi</h2>
+<p>Je voulais voir jusqu'où va une IA frugale. Pas avec une plus grosse machine : avec ce qui est déjà sur mon bureau.</p>
+<p>Chaque portable et chaque tablette récents embarquent un GPU et un accélérateur neuronal qui ne font rien pendant des heures. Pourtant, quand on veut de l'IA chez soi ou au travail, on charge le même modèle sur chaque machine, on achète une grosse machine devant laquelle tout le monde fait la queue, ou on envoie tout dans un centre de données.</p>
+<p>Pommier essaie autre chose. Un modèle est découpé en tranches de couches. Chaque appareil ne charge que sa tranche, et le calcul passe d'appareil en appareil par un câble. Rien n'est chargé deux fois, aucune machine n'est mise à terre, rien ne quitte le bureau.</p>
+<p>Le matériel est d'entrée de gamme, exprès : le plus petit MacBook Air M5 en vente, un MacBook Air M3 avec plus de mémoire, un iPad Air. Pas de Pro, pas de Max, pas de ventilateur.</p>
+<p>Un grand modèle de langage sert de démonstrateur parce que c'est le cas difficile : trop gros pour chacun de ces appareils seul. L'idée est plus large. Les modèles plus petits (voix, image, recherche) sont aujourd'hui chargés par chaque app sur chaque appareil. Ils pourraient être chargés une seule fois, sur la puce qui est libre, et partagés par les appareils alentour. Cette page ne mesure cela qu'en marge ; ce qu'elle prouve, c'est le modèle de langage.</p>
+<p>La suite s'adresse aux développeurs : ce que j'ai construit, ce que j'ai mesuré, ce qui ne marche pas encore.</p>
+</section>
+
+<section>
+<h2>Le montage</h2>
+<figure>
+<img src="../assets/trio-architecture.svg" alt="Schéma (légendes en anglais) : un MacBook Air M5 au centre porte les couches 1 à 18, l'API locale et la table n-grammes sur son SSD. Il est relié par câble à un MacBook Air M3 qui porte les couches 19 à 31 et à un iPad Air M4 qui porte les couches 32 à 40 et la tête de sortie. En dessous, une frise montre un seul appareil occupé à la fois avec une conversation, et les trois occupés avec trois conversations.">
+<figcaption>Ce que porte chaque appareil, et pourquoi trois conversations ne coûtent presque rien de plus qu'une : avec une seule conversation, deux appareils sur trois attendent.</figcaption>
+</figure>
+<table>
+<thead><tr><th>Appareil</th><th>Mémoire</th><th>Prix payé</th><th>Ce qu'il porte</th></tr></thead>
+<tbody>
+<tr><td>MacBook Air M5</td><td>16 Go</td><td>1 100 €</td><td>Couches 1 à 18, API locale, table n-grammes sur SSD</td></tr>
+<tr><td>MacBook Air M3</td><td>24 Go</td><td>1 100 € (avril 2025)</td><td>Couches 19 à 31, encodeur d'images</td></tr>
+<tr><td>iPad Air M4</td><td>12 Go</td><td>moins de 500 €, reconditionné (avril 2026)</td><td>Couches 32 à 40, tête de sortie</td></tr>
+</tbody>
+</table>
+<p>Le modèle est Qwen4-35B-A3B en 4 bits : 35 milliards de paramètres, environ 20 Go, avec entrée image. Aucun des trois appareils ne le sert confortablement seul ; le Mac de 24 Go n'y arrive qu'en relevant à la main son plafond de mémoire GPU, à 23 tokens par seconde tenus, sans rien laisser au reste. Aucun ventilateur. Un seul chargeur de 67 W, sur le M5, alimente les trois par les câbles de données.</p>
+</section>
+
+<section>
+<h2>Ce qui a été mesuré</h2>
+<h3>Plusieurs conversations à la fois</h3>
+<table>
+<thead><tr><th>Requêtes envoyées ensemble</th><th>Tokens par seconde, au total</th><th>Durée de chaque requête</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>32</td><td>9,3 s</td></tr>
+<tr><td>3</td><td>93</td><td>9,6 s</td></tr>
+<tr><td>4</td><td>la quatrième attend son tour</td><td></td></tr>
+</tbody>
+</table>
+<p>Trois personnes attendent autant qu'une seule. La règle est simple : une conversation en vol par appareil. Une quatrième requête patiente au lieu de ralentir les autres.</p>
+<h3>Au vrai rythme, pas en boucle de banc d'essai</h3>
+<p>Personne ne génère dix minutes sans pause. Avec des salves de 14 secondes et 28 secondes de repos, trois conversations tiennent 95 tokens par seconde au total. À fond pendant dix minutes, les mêmes trois tombent à 56 : la limite est la chaleur de trois appareils sans ventilateur, pas le réseau (un saut par câble prend 0,7 à 1,3 ms).</p>
+<h3>Ce qui reste au propriétaire</h3>
+<p>Pendant une salve, le M5 garde 87 % de son CPU et 23 % de sa mémoire libres ; le M3 en garde 91 % et 60 %. Le trio tire 26 W au repos et entre 27 et 54 W en service, lus sur le chargeur (lecture grossière : le compteur ne se rafraîchit que toutes les 30 à 60 secondes).</p>
+<h3>Les contextes</h3>
+<p>Une conversation de 4 000 tokens coûte environ 30 Mo sur chaque appareil. Chaque appareil garde seize conversations en mémoire pendant que trois génèrent. Un client peut nommer sa conversation, et l'effacer quand il a fini. Le serveur annonce combien de tokens du prompt il n'a pas eu à relire, dans le champ standard du format OpenAI.</p>
+</section>
+
+<section>
+<h2>L'épreuve réelle : des agents de code</h2>
+<p>Les bancs d'essai n'ont pas trouvé les bugs. Brancher un outil de code open source sur l'API, si. Trois agents <a href="https://opencode.ai">opencode</a> ont tourné en parallèle, chacun avec un cahier des charges écrit et un fichier à produire : ensemble, un pommier en Three.js.</p>
+<table>
+<thead><tr><th>Passe</th><th>Ce qui a changé dans Pommier</th><th>Durée</th><th>Tokens de prompt servis par le cache</th><th>Résultat</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Appels d'outils corrigés sur l'anneau ; contexte repris entre les tours d'un agent</td><td>4 min 02 s</td><td>68 %</td><td>Un arbre, pommes cachées</td></tr>
+<tr><td>2</td><td>Le début d'un prompt est partagé entre conversations</td><td>2 min 59 s</td><td>96 %</td><td>Page blanche : erreur à l'exécution</td></tr>
+<tr><td>3</td><td>Même moteur ; les agents reçoivent TypeScript, un typage strict et un test à faire passer</td><td>1 min 57 s</td><td>95 %</td><td>Un arbre complet, contrôles au vert</td></tr>
+<tr><td>4</td><td>Le modèle compare son rendu à une photo, trois agents appliquent ses remarques</td><td>7 min 20 s</td><td></td><td>Couronne plus large, pommes tombées</td></tr>
+<tr><td>5</td><td>Un second regard, avec cette fois les faits du test à côté de l'image</td><td>4 min 56 s</td><td>88 %</td><td>Charpente, couronne aérée, 47 pommes</td></tr>
+<tr><td>6</td><td>Une relecture de code trouve deux défauts, le test est durci sur les deux ; les agents partent ensemble sur un anneau à froid</td><td>11 min 59 s</td><td>86 %</td><td>Les deux défauts corrigés, contrôles au vert</td></tr>
+</tbody>
+</table>
+<div class="passes">
+<figure><img src="../assets/apple-tree/reference.jpg" alt="Photo d'un vrai pommier chargé de pommes rouges, avec des pommes tombées dans l'herbe."><figcaption>La photo de référence (W.carter, Wikimedia Commons, CC0).</figcaption></figure>
+<figure><img src="../assets/apple-tree/pass1.png" alt="Rendu : un arbre simple à facettes, aucune pomme visible."><figcaption>Passe 1.</figcaption></figure>
+<figure><img src="../assets/apple-tree/pass3.png" alt="Rendu : un arbre à facettes avec quelques pommes rouges sous les feuilles."><figcaption>Passe 3.</figcaption></figure>
+<figure><img src="../assets/apple-tree/pass4.png" alt="Rendu : un arbre plus large, plusieurs verts, des pommes autour de la couronne et des pommes tombées dans l'herbe."><figcaption>Passe 4.</figcaption></figure>
+<figure><img src="../assets/apple-tree/pass5.png" alt="Rendu : un arbre qui se divise en grosses branches sous une couronne aérée pleine de pommes, pommes tombées sur une herbe tachetée."><figcaption>Passe 5.</figcaption></figure>
+<figure><img src="../assets/apple-tree/pass6.png" alt="Rendu : le même arbre, ses grosses branches partent maintenant exactement du sommet d'un tronc penché, une ombre douce à son pied."><figcaption>Passe 6.</figcaption></figure>
+</div>
+<p><a class="button" href="../demo/apple-tree/">Ouvrir l'arbre écrit par les agents</a> <a href="https://github.com/pierreclr/pommier/tree/main/docs/demo/apple-tree/src">Lire leur code, les cahiers des charges et les deux critiques du modèle</a></p>
+<p>Le code de cette page est la production des agents, sans retouche : 392 lignes de TypeScript. Les cahiers des charges, le test et la relecture de code viennent de l'orchestrateur, un modèle dans le cloud (Claude) que je dirigeais. Le modèle local a écrit le code.</p>
+<h3>Ce que l'épreuve a appris</h3>
+<ul>
+<li><b>Les appels d'outils se perdaient en silence sur l'anneau.</b> Les deux marqueurs qui encadrent un appel d'outil disparaissaient quand les tokens étaient retraduits en texte. Aucun banc d'essai n'envoie d'appel d'outil.</li>
+<li><b>Le deuxième appel d'un agent relisait tout</b> : 16 secondes pour 7 600 tokens. Le client réécrit l'appel d'outil du modèle à sa façon, découpé en tokens autrement. Le serveur reconnaît maintenant son propre tour à son texte ; le même appel prend 0,6 seconde.</li>
+<li><b>Chaque agent commence par les mêmes 7 500 tokens de description d'outils.</b> Lus trois fois en même temps, cela faisait 26 secondes par agent. Chaque appareil garde maintenant une photo de son état à la fin de la partie commune, et une nouvelle conversation en repart : environ une seconde. Des agents lancés à la même seconde ne lisent plus trois fois le même texte : les suivants attendent les photos du premier. Une conversation partie d'une photo donne, mot pour mot, la réponse d'une lecture complète découpée au même endroit.</li>
+<li><b>Trente des quarante couches du modèle ne se rembobinent pas</b> : leur état ne fait qu'avancer. C'est pour cela que partager un début de prompt demande des photos, et qu'on ne peut pas simplement raccourcir un contexte.</li>
+<li><b>Un harnais compte plus que le premier jet du modèle.</b> Sans contrôle, une passe sur deux a produit une page qui tournait. Avec des types et un test, les agents ont lu le test d'abord, écrit moins, et visé juste.</li>
+<li><b>Le modèle lit les images à travers le même anneau.</b> Le Mac de 16 Go n'avait plus que 8 % de mémoire libre avec l'encodeur d'images à bord ; l'encodeur est donc parti sur le Mac de 24 Go : l'image voyage par le câble, y est encodée (deux images, 2 200 tokens, 5 à 6 secondes) et revient en quelques centièmes de seconde. Il a mal compté les pommes de son propre rendu (6 vues, 17 dans le code, la plupart cachées). Avec les faits à côté de l'image, il l'a dit lui-même : les brindilles sont dans le code mais avalées par le feuillage.</li>
+</ul>
+</section>
+
+<section>
+<h2>Ce qui ne marche pas encore</h2>
+<ul>
+<li>La vitesse tenue est fixée par la chaleur. Dix minutes à fond coûtent un tiers du débit. Rien ne refroidit ces appareils.</li>
+<li>Le Mac de 16 Go est le plus juste : il porte les premières couches, l'API et ce que fait son propriétaire.</li>
+<li>À la dernière passe, environ un appel sur quatre a relu la conversation d'un agent depuis la fin du début partagé au lieu de reprendre là où elle s'était arrêtée : 7 à 19 secondes perdues à chaque fois. La cause n'est pas encore trouvée.</li>
+<li>Les réponses diffèrent d'un essai à l'autre quand un prompt est lu en morceaux différents : des arrondis, sur un modèle en 4 bits. Les deux réponses sont valables ; elles ne sont pas identiques.</li>
+<li>Le découpage des couches et le relais par le M5 sont réglés à la main pour ces trois appareils. Il n'y a pas d'algorithme général de placement, par choix.</li>
+<li>La qualité des poids en 4 bits par rapport au modèle en pleine précision n'a pas été mesurée ici. Les scores publiés de ce modèle valent pour la pleine précision.</li>
+<li>La transcription de la parole sur un Neural Engine n'a été mesurée qu'à part (l'encodeur de Whisper, au rythme d'une dictée, coûte 5 à 10 % à l'anneau), sans être intégrée.</li>
+<li>L'encodeur d'images converti pour le Neural Engine est plus lent que sur le GPU (3,4 s contre 1,5 s) et moins juste ; il n'est pas utilisé.</li>
+</ul>
+<p>Un GPU dédié va plus vite que tout cela, et c'est le bon outil quand la vitesse est le seul but. Le propos ici est autre : se servir de ce qui est déjà sur le bureau, pour la consommation d'une ampoule, en le laissant utilisable.</p>
+</section>
+
+<section>
+<h2>Où cela peut mener</h2>
+<ul>
+<li>Deux conversations par passage sur chaque appareil : mesuré à 1,1 à 1,25 fois le coût d'une seule, ce qui doublerait le nombre de conversations en vol.</li>
+<li>Des contextes condensés par le modèle lui-même dans les créneaux libres : une conversation n'a plus de longueur maximale, la mémoire de travail reste bornée.</li>
+<li>Une file à basse priorité pour le travail qui peut attendre, servie seulement quand une place est libre et les puces froides.</li>
+<li>L'admission par la mesure : l'origine chronomètre déjà chaque appareil à chaque token.</li>
+<li>Le choix du modèle d'après ce qu'attend l'utilisateur : un niveau de qualité, un nombre de tokens par seconde.</li>
+</ul>
+<p>Tout ce qui tourne en local est une requête qu'un centre de données n'a pas à servir. Gardons-les pour le travail qui en a besoin.</p>
+</section>
+</main>
+
+<footer>
+<p>Pommier est open source : <a href="https://github.com/pierreclr/pommier">github.com/pierreclr/pommier</a>. Mesures et méthode : <a href="https://github.com/pierreclr/pommier/tree/main/docs/research">docs/research</a>.</p>
+<p>Qwen4-35B-A3B par Alibaba (Apache 2.0), conversion 4 bits par mlx-community. opencode est un projet open source indépendant. Photo de référence de W.carter, CC0.</p>
+</footer>
+</body>
+</html>

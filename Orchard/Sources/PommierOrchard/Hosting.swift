@@ -52,11 +52,15 @@ public struct ServingStep: Sendable {
     public var timings: [(device: DeviceID, microseconds: UInt64)]
     public var roundTripMicroseconds: UInt64
     public var networkMicroseconds: UInt64
+    /// On the step a `read` returns: the prompt's first tokens that the slot already held and
+    /// that were not read again. 0 otherwise.
+    public var cachedTokens: Int
 
     public init(
         token: Int32, candidates: [TokenCandidate] = [], timings: [(device: DeviceID, microseconds: UInt64)],
-        roundTripMicroseconds: UInt64, networkMicroseconds: UInt64
+        roundTripMicroseconds: UInt64, networkMicroseconds: UInt64, cachedTokens: Int = 0
     ) {
+        self.cachedTokens = cachedTokens
         self.token = token
         self.candidates = candidates
         self.timings = timings
@@ -79,9 +83,51 @@ public protocol ServingSession: AnyObject, Sendable {
     func read(prompt: [Int32], images: [Data]) async throws -> (token: Int32, step: ServingStep, promptTokens: Int)
     /// One generation step.
     func step(_ token: Int32) async throws -> ServingStep
+    /// Conversations the pipeline keeps in memory, each in its own slot (0 ..< slotCount). Calls
+    /// on different slots may overlap, each slot from one caller at a time.
+    var slotCount: Int { get }
+    /// How many of those conversations may generate at once: beyond the number of stages, a
+    /// conversation only waits for the ring to come round. Never more than `slotCount`.
+    var concurrentConversations: Int { get }
+    /// `read(prompt:images:)` in the conversation of `slot`.
+    func read(prompt: [Int32], images: [Data], slot: Int) async throws -> (token: Int32, step: ServingStep, promptTokens: Int)
+    /// `step(_:)` in the conversation of `slot`.
+    func step(_ token: Int32, slot: Int) async throws -> ServingStep
+    /// How many of `prompt`'s first tokens the conversation of `slot` has already read and would
+    /// keep (the next turn of the chat that used this slot); 0 when it would read all of it.
+    func keptTokens(prompt: [Int32], slot: Int) -> Int
+    /// The slot whose conversation starts like `prompt` for long enough that a new conversation
+    /// would take a copy of that start instead of reading it (see `SharedContexts`); `nil` when
+    /// there is none.
+    func sharedSlot(prompt: [Int32]) -> Int?
+    /// Forgets the conversation of `slot` on every stage, so that its memory is returned.
+    func release(slot: Int) async throws
     /// Round trip of every pipeline link.
     func probeLinks() async throws -> [LinkMeasurement]
     func shutdown() async
+}
+
+/// A session that holds one conversation: everything happens in slot 0.
+extension ServingSession {
+    public var slotCount: Int { 1 }
+    public var concurrentConversations: Int { 1 }
+    public func release(slot: Int) async throws {}
+    public func read(prompt: [Int32], images: [Data], slot: Int) async throws -> (token: Int32, step: ServingStep, promptTokens: Int) {
+        try await read(prompt: prompt, images: images)
+    }
+    public func step(_ token: Int32, slot: Int) async throws -> ServingStep { try await step(token) }
+    public func keptTokens(prompt: [Int32], slot: Int) -> Int { 0 }
+    public func sharedSlot(prompt: [Int32]) -> Int? { nil }
+}
+
+/// DEVELOPMENT: a serving session that can generate answers in alternation, several
+/// conversations in flight around the ring, and report the throughput (the `pair` intent).
+public protocol InterleaveBenching: AnyObject, Sendable {
+    func interleaveBench(slots: Int, seconds: Double, answerTokens: Int, windowSeconds: Double) async throws
+    /// The output head on the origin's stage instead of the last stage's (see `PipelineOrigin.headAtOrigin`).
+    var headAtOrigin: Bool { get set }
+    /// The bench shares the output head between the two devices, pass by pass.
+    var balanceHead: Bool { get set }
 }
 
 /// Creates the origin's session: loads the local first slice from `directory` (not connected:

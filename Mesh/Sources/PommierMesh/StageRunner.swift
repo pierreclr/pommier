@@ -43,9 +43,62 @@ public protocol StageRunner: AnyObject {
     /// The same, with the tokens' (t, h, w) rotary positions (three per id) when the prompt holds
     /// an image. The default refuses positions and otherwise calls `forward(ids:state:)`.
     func forward(ids: [Int32], positions: [Int32]?, state: StageState?) throws -> StageOutput
+    /// Conversations a runner keeps side by side live in numbered slots, so that two of them can
+    /// be in flight around the ring at once. Slot 0 is the conversation of the calls above; the
+    /// defaults refuse any other slot.
+    func reset(slot: Int) throws
+    func forward(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput
+    /// The output head moved to the origin: a last stage runs its layers only and returns the
+    /// state of the LAST row (`.state`, one row), which the origin's own runner turns into the
+    /// candidates with `head(state:)`. The two devices then share the work of a token more
+    /// evenly. The defaults refuse.
+    func forwardWithoutHead(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput
+    func head(state: StageState) throws -> StageOutput
+    /// A new conversation that starts like another one need not read their common start again.
+    /// `mark` remembers the conversation of `slot` as it is now, as a point a copy can start from;
+    /// `fork` makes slot `target` a copy of the first `tokens` tokens of slot `source` (all of it,
+    /// or a count it was marked at), leaving `source` as it is. The default `mark` does nothing
+    /// and the default `fork` refuses.
+    func mark(slot: Int) throws
+    func fork(from source: Int, to target: Int, keeping tokens: Int) throws
+    /// The model's image encoder (vision tower) may live on any stage of the ring, beside its
+    /// layers: that stage preprocesses and encodes the image files of a prompt for the origin,
+    /// which places the rows in its first layers. The defaults hold no tower and refuse.
+    var hostsVisionTower: Bool { get }
+    func imageRows(of files: [Data]) throws -> [EncodedImageRows]
 }
 
 extension StageRunner {
+    public func reset(slot: Int) throws {
+        guard slot == 0 else { throw MeshError.protocolViolation("layers \(slice.layers) keep one conversation only") }
+        try reset()
+    }
+
+    public func forward(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput {
+        guard slot == 0 else { throw MeshError.protocolViolation("layers \(slice.layers) keep one conversation only") }
+        return try forward(ids: ids, positions: positions, state: state)
+    }
+
+    public func forwardWithoutHead(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput {
+        throw MeshError.protocolViolation("layers \(slice.layers) cannot leave the output head to the origin")
+    }
+
+    public func head(state: StageState) throws -> StageOutput {
+        throw MeshError.protocolViolation("layers \(slice.layers) cannot run the output head")
+    }
+
+    public func mark(slot: Int) throws {}
+
+    public var hostsVisionTower: Bool { false }
+
+    public func imageRows(of files: [Data]) throws -> [EncodedImageRows] {
+        throw MeshError.protocolViolation("layers \(slice.layers) hold no vision tower")
+    }
+
+    public func fork(from source: Int, to target: Int, keeping tokens: Int) throws {
+        throw MeshError.protocolViolation("layers \(slice.layers) cannot copy a conversation")
+    }
+
     public func forward(ids: [Int32], positions: [Int32]?, state: StageState?) throws -> StageOutput {
         guard positions == nil else {
             throw MeshError.protocolViolation("layers \(slice.layers) cannot take image positions")
@@ -60,19 +113,45 @@ public final class StageExecutor: @unchecked Sendable {
         let condition = NSCondition()
         var jobs: [() -> Void] = []
         var stopped = false
+        var busyUntil = Date.distantPast
     }
 
     private let queue: Queue
     private let thread: Thread
 
-    /// - Parameter stackSize: engines may recurse deeply; 16 MiB by default.
-    public init(name: String = "pommier.stage", stackSize: Int = 16 << 20) {
+    /// - Parameters:
+    ///   - stackSize: engines may recurse deeply; 16 MiB by default.
+    ///   - idleWork: a very short piece of work the thread repeats while it waits for its next job,
+    ///     for `idleWindow` seconds after the last one. An engine uses it to keep its GPU from
+    ///     slowing down between two tokens, while the other stages compute.
+    ///   - idleInterval: after that window, `idleWork` still runs once every `idleInterval` seconds
+    ///     for as long as the thread lives. An engine uses it to keep its weights in memory: left
+    ///     alone for a minute on a machine short of memory, the system takes them back, and the next
+    ///     token waits ten to thirty seconds for them.
+    public init(
+        name: String = "pommier.stage", stackSize: Int = 16 << 20, idleWork: (@Sendable () -> Void)? = nil,
+        idleWindow: TimeInterval = 1, idleInterval: TimeInterval = 0.25
+    ) {
         let queue = Queue()
         self.queue = queue
         thread = Thread {
             while true {
                 queue.condition.lock()
-                while queue.jobs.isEmpty && !queue.stopped { queue.condition.wait() }
+                while queue.jobs.isEmpty && !queue.stopped {
+                    if let idleWork, Date() < queue.busyUntil {
+                        queue.condition.unlock()
+                        idleWork()
+                        queue.condition.lock()
+                    } else if let idleWork {
+                        if !queue.condition.wait(until: Date().addingTimeInterval(idleInterval)), queue.jobs.isEmpty, !queue.stopped {
+                            queue.condition.unlock()
+                            idleWork()
+                            queue.condition.lock()
+                        }
+                    } else {
+                        queue.condition.wait()
+                    }
+                }
                 if queue.jobs.isEmpty && queue.stopped {
                     queue.condition.unlock()
                     return
@@ -80,6 +159,11 @@ public final class StageExecutor: @unchecked Sendable {
                 let job = queue.jobs.removeFirst()
                 queue.condition.unlock()
                 job()
+                if idleWork != nil {
+                    queue.condition.lock()
+                    queue.busyUntil = Date().addingTimeInterval(idleWindow)
+                    queue.condition.unlock()
+                }
             }
         }
         thread.name = name
@@ -123,6 +207,8 @@ final class HostedRunner: @unchecked Sendable {
     let executor: StageExecutor
     private var runner: StageRunner?
     private(set) var slice: StageSlice?
+    /// Whether the loaded runner holds the vision tower (read from any thread after `load`).
+    private(set) var hostsVisionTower = false
 
     init(executor: StageExecutor) { self.executor = executor }
 
@@ -131,24 +217,61 @@ final class HostedRunner: @unchecked Sendable {
             let made = try factory()
             runner = made
             slice = made.slice
+            hostsVisionTower = made.hostsVisionTower
             return made.slice
         }
     }
 
-    func reset() async throws {
+    func reset(slot: Int = 0) async throws {
         try await executor.run { [self] in
             guard let runner else { throw MeshError.notReady("no stage loaded") }
-            try runner.reset()
+            try runner.reset(slot: slot)
         }
     }
 
     /// Output and compute time in microseconds (measured on the executor thread).
-    func forward(ids: [Int32], positions: [Int32]? = nil, state: StageState?) async throws -> (StageOutput, UInt64) {
+    /// The output head on a state row sent back by the last stage; output and compute time.
+    func head(state: StageState) async throws -> (StageOutput, UInt64) {
         try await executor.run { [self] in
             guard let runner else { throw MeshError.notReady("no stage loaded") }
             let started = DispatchTime.now().uptimeNanoseconds
-            let output = try runner.forward(ids: ids, positions: positions, state: state)
+            let output = try runner.head(state: state)
             return (output, (DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        }
+    }
+
+    /// `withHead: false`: a last stage leaves the output head to the origin (see `StageRunner`).
+    /// `mark`: the conversation is marked after the pass, in the same job. A runner that cannot
+    /// mark does not fail the pass: a later `fork` from that point is refused instead.
+    func forward(
+        ids: [Int32], positions: [Int32]? = nil, state: StageState?, slot: Int = 0, withHead: Bool = true,
+        mark: Bool = false
+    ) async throws -> (StageOutput, UInt64) {
+        try await executor.run { [self] in
+            guard let runner else { throw MeshError.notReady("no stage loaded") }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let output = try withHead
+                ? runner.forward(ids: ids, positions: positions, state: state, slot: slot)
+                : runner.forwardWithoutHead(ids: ids, positions: positions, state: state, slot: slot)
+            if mark { try? runner.mark(slot: slot) }
+            return (output, (DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        }
+    }
+
+    func fork(from source: Int, to target: Int, keeping tokens: Int) async throws {
+        try await executor.run { [self] in
+            guard let runner else { throw MeshError.notReady("no stage loaded") }
+            try runner.fork(from: source, to: target, keeping: tokens)
+        }
+    }
+
+    /// The images of one prompt through the runner's vision tower; rows and compute time.
+    func imageRows(of files: [Data]) async throws -> ([EncodedImageRows], UInt64) {
+        try await executor.run { [self] in
+            guard let runner else { throw MeshError.notReady("no stage loaded") }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let rows = try runner.imageRows(of: files)
+            return (rows, (DispatchTime.now().uptimeNanoseconds - started) / 1000)
         }
     }
 

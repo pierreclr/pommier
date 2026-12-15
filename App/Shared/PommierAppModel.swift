@@ -60,6 +60,9 @@ final class PommierAppModel {
 ///
 ///     knock <device-id> | accept <device-id> | decline <device-id> | remove <device-id>
 ///     lend <GB> | install | start | stop | delete | snapshot <file.png> [dark] [width] | diskspeed | quit
+///     bench [seconds] | relay [folder] | heat <model> [<experts> <tokens> | <GFLOP>g] [seconds]
+///     chunkrelay <model> [rounds]
+///     pair [slots] [seconds] [answer tokens] [window seconds] | head 1|0|auto
 @MainActor
 final class DevTools {
     weak var model: PommierAppModel?
@@ -173,6 +176,102 @@ final class DevTools {
                     Double(total) / 1_073_741_824, largest.url.lastPathComponent, Double(largest.size) / 1_073_741_824,
                     seconds, Double(total) / 1e6 / seconds))
             }
+        case "bench":
+            // bench [seconds of sustained GPU work]: the hardware yardstick, on its own thread.
+            let log = model.log
+            let seconds = Double(argument ?? "") ?? 60
+            #if os(iOS)
+                UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            log.write("DEV: device " + DeviceFacts.describe())
+            #if os(iOS)
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                log.write("DEV: battery state \(UIDevice.current.batteryState.rawValue) (1 unplugged, 2 charging, 3 full) level \(UIDevice.current.batteryLevel)")
+            #endif
+            let thread = Thread { HardwareBench.run(sustained: seconds) { log.write($0) } }
+            thread.stackSize = 16 << 20
+            thread.start()
+        case "relay":
+            // relay [folder in the data directory]: what a hand-over between compute units costs;
+            // the folder holds the Core ML models compiled by scripts/relay-cost.py.
+            let log = model.log
+            let models = argument.map { model.configuration.dataDirectory.appendingPathComponent($0, isDirectory: true) }
+            #if os(iOS)
+                UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            log.write("DEV: device " + DeviceFacts.describe())
+            let thread = Thread { HardwareBench.relay(coreML: models) { log.write($0) } }
+            thread.stackSize = 16 << 20
+            thread.start()
+        case "heat":
+            // heat <model.mlmodelc in the data directory> [<experts> <tokens> | <GFLOP per call>g] [seconds]:
+            // that block on the Neural Engine without pause, alone then with the GPU loaded. Without
+            // experts and tokens nor GFLOP, the flops come from the models.json beside the model.
+            guard let argument else { return model.log.write("DEV: heat <model> [<experts> <tokens> | <GFLOP>g] [seconds]") }
+            // A last word "alone" skips the part with the GPU yardstick.
+            let alone = words.last == "alone"
+            // A word "p<seconds>" sleeps that long after each call.
+            let pause = words.first { $0.hasPrefix("p") && Double($0.dropFirst()) != nil }.flatMap { Double($0.dropFirst()) } ?? 0
+            let rest = Array(words.dropFirst(2)).filter { $0 != "alone" && !($0.hasPrefix("p") && Double($0.dropFirst()) != nil) }
+            let given = rest.first { $0.hasSuffix("g") }.flatMap { Double($0.dropLast()) }
+            let numbers = rest.filter { !$0.hasSuffix("g") }.compactMap { Double($0) }
+            var gflops = given
+            var seconds = numbers.first ?? 120
+            if given == nil, numbers.count >= 2 {
+                gflops = HardwareBench.expertGFLOP(experts: Int(numbers[0]), tokens: Int(numbers[1]))
+                seconds = numbers.count > 2 ? numbers[2] : 120
+            }
+            let log = model.log
+            let url = model.configuration.dataDirectory.appendingPathComponent(argument, isDirectory: true)
+            #if os(iOS)
+                UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            let thread = Thread {
+                HardwareBench.heat(model: url, gflopsPerCall: gflops, seconds: seconds, withGPU: !alone, pause: pause) { log.write($0) }
+            }
+            thread.stackSize = 16 << 20
+            thread.start()
+        case "chunkrelay":
+            // chunkrelay <model.mlmodelc in the data directory> [rounds]: one chunk handed
+            // GPU -> Core ML -> GPU, each part timed, in several ways of passing the tensors.
+            guard let argument else { return model.log.write("DEV: chunkrelay <model> [rounds]") }
+            let rounds = words.dropFirst(2).first.flatMap { Int($0) } ?? 200
+            let log = model.log
+            let url = model.configuration.dataDirectory.appendingPathComponent(argument, isDirectory: true)
+            #if os(iOS)
+                UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            log.write("DEV: device " + DeviceFacts.describe())
+            let thread = Thread { HardwareBench.chunkRelay(model: url, rounds: rounds) { log.write($0) } }
+            thread.stackSize = 16 << 20
+            thread.start()
+        case "name":
+            // name WORDS…: the name this device shows to the others, kept for the next launches.
+            let name = words.dropFirst().joined(separator: " ")
+            UserDefaults.standard.set(name.isEmpty ? nil : name, forKey: "POMMIER_DEVICE_NAME")
+            model.log.write("DEV: device name at the next launch: " + (name.isEmpty ? "the system's" : name))
+        case "split":
+            // split id:layers,id:layers,… | split: a fixed placement, or back to the planner.
+            controller.devSplit(argument)
+        case "relay-host":
+            // relay-host ADDRESS | relay-host: hops between two peers go through this device.
+            controller.devRelayHost(argument)
+        case "vision":
+            // vision DEVICE-ID|here|off: the device of the ring that holds the vision tower and encodes
+            // the images (its model directory must hold the tower), this device, or back to the
+            // default (the origin, when its directory holds the tower). Takes effect at the next start.
+            controller.devVision(argument)
+        case "head":
+            // head 1|0|auto: the output head on this device's stage (1), on the last stage (0), or
+            // shared between the two pass by pass by the bench (auto).
+            controller.devHeadAtOrigin(argument == "1", balanced: argument == "auto")
+        case "pair":
+            // pair [slots] [seconds] [answer tokens] [window seconds]: answers generated in alternation on the open
+            // pipeline, `slots` conversations in flight (2 by default; 1 is the ordinary ring).
+            let numbers = words.dropFirst().compactMap { Double($0) }
+            controller.devInterleave(
+                slots: numbers.count > 0 ? Int(numbers[0]) : 2, seconds: numbers.count > 1 ? numbers[1] : 60,
+                answerTokens: numbers.count > 2 ? Int(numbers[2]) : 400, windowSeconds: numbers.count > 3 ? numbers[3] : 30)
         case "quit":
             Task {
                 await model.shutdown()

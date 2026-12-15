@@ -89,15 +89,30 @@ public final class LiveOrchardController: OrchardController {
     // Coordinator side.
     private var session: ServingSession?
     private var sessionConnected = false
+    /// The hops (by their far end) that went over a cable when the pipeline was last opened.
+    private var cabledWhenConnected: Set<DeviceID> = []
     private var sessionSpec: StageSpec?
     private var server: (port: UInt16, stop: @Sendable () -> Void)?
     private var reconciling = false
     private var lastSent: [String: Date] = [:]
     private var placementFailure: PlacementFailure?
+    /// DEV: layers per device, in pipeline order, used instead of the planner's placement.
+    private var devSplit: [(device: DeviceID, layers: Int)] = []
+    /// DEV: this device's address as its cabled peers dial it; set, a hop between two peers that
+    /// have no cable to each other goes through a `StageRelay` here.
+    private var devRelayHost: String?
+    /// DEV: the device that holds the vision tower and encodes the images, instead of the origin.
+    private var devVisionHost: DeviceID?
+    private var relays: [DeviceID: StageRelay] = [:]
     private var lastGeneration: GenerationStats?
     private var networkTimes: [Double] = []
     private var localMillisecondsPerToken: Double?
-    private var generating = false
+    /// A development bench has the pipeline.
+    private var benchRunning = false
+    /// The API's generator, which knows how many requests hold a conversation now.
+    private var apiGenerator: OrchardGenerator?
+    /// Something is running through the pipeline: API requests, or a bench.
+    private var generating: Bool { benchRunning || (apiGenerator?.running ?? 0) > 0 }
     private var loops: [Task<Void, Never>] = []
     private var started = false
     private var browsing = false
@@ -275,6 +290,63 @@ public final class LiveOrchardController: OrchardController {
         Task { await deleteModel(repo) }
     }
 
+    /// DEVELOPMENT: moves the output head to this device's stage, or back to the last stage.
+    /// DEV: `id:layers,id:layers,…` in pipeline order (this device first), or nothing to go back
+    /// to the planner. Takes effect at the next start.
+    public func devSplit(_ text: String?) {
+        devSplit = (text ?? "").split(separator: ",").compactMap { part in
+            let pieces = part.split(separator: ":")
+            guard pieces.count == 2, let count = Int(pieces[1]), count > 0 else { return nil }
+            return (DeviceID(String(pieces[0])), count)
+        }
+        deps.log("DEV: split " + (devSplit.isEmpty ? "left to the planner" : devSplit.map { "\($0.device) \($0.layers)" }.joined(separator: ", ")))
+    }
+
+    /// DEV: relay hops between two peers through this device, dialed at `host`; nothing: no relay.
+    public func devRelayHost(_ host: String?) {
+        devRelayHost = host
+        for relay in relays.values { relay.stop() }
+        relays = [:]
+        deps.log("DEV: relay " + (host.map { "through this device at \($0)" } ?? "off"))
+    }
+
+    /// DEV: `<device-id>`: that device of the ring holds the vision tower and encodes the images
+    /// (its model directory must hold the tower); `here`: this device must; `off` or nothing: the
+    /// origin encodes when its directory holds the tower, as without the intent. Takes effect at
+    /// the next start.
+    public func devVision(_ text: String?) {
+        switch text ?? "off" {
+        case "off", "": devVisionHost = nil
+        case "here": devVisionHost = me
+        case let id: devVisionHost = DeviceID(id)
+        }
+        deps.log("DEV: vision tower " + (devVisionHost.map { $0 == me ? "on this device" : "on \($0)" } ?? "left to the origin's directory"))
+    }
+
+    public func devHeadAtOrigin(_ on: Bool, balanced: Bool = false) {
+        guard let bench = session as? InterleaveBenching, !generating else { return deps.log("DEV: head needs the model loaded and idle") }
+        bench.headAtOrigin = on
+        bench.balanceHead = balanced
+        deps.log("DEV: output head " + (balanced ? "shared between the two devices (bench only)" : on ? "on this device" : "on the last stage"))
+    }
+
+    /// DEVELOPMENT: runs the alternating-answers bench on the open pipeline (see `InterleaveBenching`).
+    public func devInterleave(slots: Int, seconds: Double, answerTokens: Int, windowSeconds: Double = 30) {
+        guard let bench = session as? InterleaveBenching, sessionConnected, !generating else {
+            return deps.log("DEV: pair needs the pipeline open and idle")
+        }
+        benchRunning = true
+        let log = deps.log
+        Task {
+            do {
+                try await bench.interleaveBench(slots: slots, seconds: seconds, answerTokens: answerTokens, windowSeconds: windowSeconds)
+            } catch {
+                log("DEV: pair failed: \(error)")
+            }
+            self.benchRunning = false
+        }
+    }
+
     // MARK: - Coordination
 
     var memberIDs: Set<DeviceID> { Set(persisted.members.keys) }
@@ -341,10 +413,27 @@ public final class LiveOrchardController: OrchardController {
         }
         rebuild()
         let descriptor = pipelineDescriptor(model)
-        let reserve = OrchardPlanner.originReserve(visionTowerBytes: deps.visionTowerBytes(repo))
-        switch OrchardPlanner.place(
+        // With the vision tower on another device, the origin keeps nothing free for images.
+        let visionElsewhere = devVisionHost != nil && devVisionHost != me
+        let reserve = visionElsewhere ? 0 : OrchardPlanner.originReserve(visionTowerBytes: deps.visionTowerBytes(repo))
+        var planned = OrchardPlanner.place(
             model: descriptor, devices: snapshot.devices, coordinator: me, measured: measured, originReserveBytes: reserve)
-        {
+        if !devSplit.isEmpty {
+            guard devSplit.first?.device == me, devSplit.reduce(0, { $0 + $1.layers }) == descriptor.layerCount else {
+                deps.log("DEV: split ignored: it must start with this device and cover \(descriptor.layerCount) layers")
+                return
+            }
+            var slices: [Placement.Slice] = []
+            var first = 0
+            for part in devSplit {
+                slices.append(Placement.Slice(
+                    device: part.device, layers: first..<(first + part.layers),
+                    memoryBytes: UInt64(part.layers) * descriptor.memoryBytesPerLayer, diskBytes: 0))
+                first += part.layers
+            }
+            planned = .success(Placement(model: descriptor.repo, slices: slices))
+        }
+        switch planned {
         case .failure(let failure):
             placementFailure = failure
             deps.log("no placement for \(repo): \(failure)")
@@ -366,13 +455,20 @@ public final class LiveOrchardController: OrchardController {
             if let last = hosts.last, last != me, paths[last]?.kind == .directWireless { direct = true }
             let previous = persisted.plan
             let identity = localIdentity(repo) ?? previous?.identity ?? repo
-            let plan = OrchardPlan(
+            var plan = OrchardPlan(
                 model: repo, coordinator: me, placement: placement, goal: goal,
                 phase: goal == .serving ? .loading : .installing, pipelineLayerCount: descriptor.layerCount,
                 modelLayerCount: model.descriptor.layerCount, finalStageShortcut: finalStageShortcut, identity: identity,
                 peerToPeer: direct, paths: paths, revision: (previous?.revision ?? 0) + 1)
+            if let devVisionHost {
+                if hosts.contains(devVisionHost) {
+                    plan.visionHost = devVisionHost
+                } else {
+                    deps.log("DEV: vision ignored: \(devVisionHost) hosts no layers in this placement")
+                }
+            }
             deps.log("plan \(goal.rawValue): " + placement.slices.map { "\($0.device) \($0.layers)" }.joined(separator: ", ")
-                + (direct ? " (peer-to-peer links)" : ""))
+                + (direct ? " (peer-to-peer links)" : "") + (plan.visionHost.map { ", vision tower on \($0)" } ?? ""))
             // A previous session of ours with another route ends here.
             if let sessionSpec, plan.slice(of: me).map(plan.stageSpec(for:)) != sessionSpec { await tearDownServing() }
             lastSent.removeAll()
@@ -544,6 +640,15 @@ public final class LiveOrchardController: OrchardController {
             previous = slice.device
         }
         deps.log("route: " + route.map { "\($0.device) at \($0.address)" }.joined(separator: ", "))
+        let hops = pipelineHops(route: route)
+        publishHops(hops)
+        // A cable found after the pipeline was opened (the app was started before the link came
+        // up): the open connections stay on Wi-Fi until they are dialed again. Reopen while idle.
+        let cabled = Self.cabled(hops)
+        if sessionConnected, !generating, cabled.isStrictSuperset(of: cabledWhenConnected) {
+            deps.log("pipeline reopened: a cable now carries " + cabled.subtracting(cabledWhenConnected).map(\.rawValue).sorted().joined(separator: ", "))
+            disconnectSession()
+        }
         if session == nil {
             guard let directory = deps.installer.directory(repo: plan.model, covering: mine.layers) else {
                 setPhase(.failed(message: "the first slice is not on this device's disk"))
@@ -572,6 +677,7 @@ public final class LiveOrchardController: OrchardController {
             do {
                 try await session.connect(route: route)
                 sessionConnected = true
+                cabledWhenConnected = cabled
                 deps.log("pipeline open: " + ([me] + route.map(\.device)).map(\.rawValue).joined(separator: " → "))
                 await probeLinks()
             } catch {
@@ -583,6 +689,7 @@ public final class LiveOrchardController: OrchardController {
         // 5. The API server.
         if server == nil, let session {
             let generator = makeGenerator()
+            apiGenerator = generator
             do {
                 server = try await deps.startServer(generator, session.tokenizer, plan.model, configuration.apiPort)
                 deps.log("API on http://127.0.0.1:\(server!.port)/v1")
@@ -605,6 +712,22 @@ public final class LiveOrchardController: OrchardController {
             return .hostPort(host: fixed.host, port: fixed.stagePort)
         }
         let kind = dialer == me ? deps.transport.path(to: device)?.kind : peers[dialer]?.report?.paths[device]?.kind
+        if dialer != me, kind != .wired, let host = devRelayHost, deps.transport.path(to: device)?.kind == .wired {
+            // A relay that stopped carrying links (its listener failed, its target did not answer)
+            // or whose target is dialed elsewhere now is not handed out again: another is made.
+            let target = stageAddress(of: device, dialedFrom: me)
+            if let relay = relays[device], relay.target != target || relay.needsRebuild {
+                deps.log("DEV: relay to \(device) on port \(relay.port) replaced: "
+                    + (relay.target != target ? "its target is now \(target)" : relay.condition))
+                relay.stop()
+                relays[device] = nil
+            }
+            if relays[device] == nil, let relay = try? StageRelay(to: target, log: deps.log), relay.start() != nil {
+                relays[device] = relay
+                deps.log("DEV: relay to \(device) on port \(relay.port)")
+            }
+            if let relay = relays[device] { return .hostPort(host: host, port: relay.port) }
+        }
         if kind != .wired, kind != .directWireless, configuration.stagePort == 0,
             let host = description(of: device)?.addresses?.first
         {
@@ -624,6 +747,71 @@ public final class LiveOrchardController: OrchardController {
         for link in measured {
             deps.log(String(format: "link %@ → %@: %.2f ms (median of %d)", link.from.rawValue, link.to.rawValue, link.stats.medianMilliseconds, link.stats.samples))
         }
+        guard var hops = persisted.plan?.hops, !hops.isEmpty else { return }
+        // The origin measures both its first hop and the return channel: with two stages they
+        // join the same pair of devices, the first measurement being the way out.
+        for index in hops.indices {
+            let hop = hops[index]
+            let matches = measured.filter {
+                ($0.from == hop.from && $0.to == hop.to) || (hop.to == me && $0.from == me && $0.to == hop.from)
+            }
+            if let found = index == hops.count - 1 ? matches.last : matches.first {
+                hops[index].latencyMilliseconds = found.stats.medianMilliseconds
+            }
+        }
+        publishHops(hops)
+    }
+
+    /// The far ends of the hops that travel over cables only.
+    static func cabled(_ hops: [PipelineHop]) -> Set<DeviceID> {
+        Set(hops.compactMap { hop in
+            switch hop.route {
+            case .direct(let kind): return kind == .wired ? hop.to : nil
+            case .relayed(_, let inbound, let outbound): return inbound == .wired && outbound == .wired ? hop.to : nil
+            }
+        })
+    }
+
+    /// The ring as `route` carries it: each hop direct or through the relay of this device,
+    /// then the return from the last stage to this one. Round trips are not known here.
+    func pipelineHops(route: [RouteHop]) -> [PipelineHop] {
+        func kind(from a: DeviceID, to b: DeviceID) -> LinkKind? {
+            if a == me { return deps.transport.path(to: b)?.kind ?? persisted.plan?.paths[b]?.kind }
+            if b == me { return deps.transport.path(to: a)?.kind ?? peers[a]?.report?.paths[me]?.kind }
+            return peers[a]?.report?.paths[b]?.kind ?? peers[b]?.report?.paths[a]?.kind
+        }
+        var hops: [PipelineHop] = []
+        var previous = me
+        for hop in route {
+            var relayed = false
+            if previous != me, let relay = relays[hop.device], case .hostPort(_, let port) = hop.address, port == relay.port {
+                relayed = true
+            }
+            hops.append(PipelineHop(
+                from: previous, to: hop.device,
+                route: relayed
+                    ? .relayed(via: me, inbound: kind(from: previous, to: me), outbound: kind(from: me, to: hop.device))
+                    : .direct(kind(from: previous, to: hop.device))))
+            previous = hop.device
+        }
+        if previous != me { hops.append(PipelineHop(from: previous, to: me, route: .direct(kind(from: previous, to: me)))) }
+        return hops
+    }
+
+    /// Puts `hops` on our plan and sends it, only on a real change. Round trips already
+    /// measured stay on the hops whose route did not change.
+    func publishHops(_ hops: [PipelineHop]) {
+        guard var plan = persisted.plan, plan.coordinator == me else { return }
+        var hops = hops
+        for index in hops.indices where hops[index].latencyMilliseconds == nil {
+            hops[index].latencyMilliseconds = plan.hops?.first {
+                $0.from == hops[index].from && $0.to == hops[index].to && $0.route == hops[index].route
+            }?.latencyMilliseconds
+        }
+        guard plan.hops != hops else { return }
+        plan.hops = hops
+        plan.revision += 1
+        publish(plan)
     }
 
     func makeGenerator() -> OrchardGenerator {
@@ -638,9 +826,11 @@ public final class LiveOrchardController: OrchardController {
                     guard let session = self.session, self.sessionConnected else {
                         return .failure(OrchardUnavailable("the pipeline is not connected"))
                     }
-                    self.generating = true
                     return .success(session)
                 }
+            },
+            capacity: { [weak self] in
+                await MainActor.run { self?.session?.concurrentConversations ?? 1 }
             },
             deviceName: { [names] device in names.name(device) },
             finished: { [weak self] result in
@@ -649,7 +839,6 @@ public final class LiveOrchardController: OrchardController {
     }
 
     func generationFinished(_ result: Result<GenerationOutcome, Error>) {
-        generating = false
         switch result {
         case .success(let outcome):
             networkTimes.append(contentsOf: outcome.networkMilliseconds)
@@ -663,8 +852,8 @@ public final class LiveOrchardController: OrchardController {
                 networkP95Milliseconds: network.p95, networkSampleCount: networkTimes.count)
             if let mine = outcome.millisecondsPerToken[me] { localMillisecondsPerToken = mine }
             deps.log(String(
-                format: "generation: %d prompt tokens in %.2f s, %d tokens at %.1f tokens/s", outcome.promptTokens,
-                outcome.promptSeconds, outcome.generatedTokens, outcome.tokensPerSecond))
+                format: "generation: %d prompt tokens (%d kept) in %.2f s, %d tokens at %.1f tokens/s", outcome.promptTokens,
+                outcome.cachedPromptTokens, outcome.promptSeconds, outcome.generatedTokens, outcome.tokensPerSecond))
         case .failure(let error):
             deps.log("generation failed: \(error)")
             if !(error is OrchardUnavailable), let plan = persisted.plan, plan.coordinator == me, plan.isRunning {
@@ -1251,7 +1440,8 @@ public final class LiveOrchardController: OrchardController {
             thisDevice: me, devices: devices, models: models, placement: plan?.placement,
             placementFailure: placementFailure, lastGeneration: lastGeneration, apiEndpoint: endpoint,
             knocksSent: Set(persisted.knocksSent.keys), pausedReason: paused,
-            servedBy: (plan?.isRunning ?? false) ? plan?.coordinator : nil, isStarting: starting)
+            servedBy: (plan?.isRunning ?? false) ? plan?.coordinator : nil, isStarting: starting,
+            hops: (plan?.isRunning ?? false) ? plan?.hops ?? [] : [])
     }
 
     // MARK: - API server

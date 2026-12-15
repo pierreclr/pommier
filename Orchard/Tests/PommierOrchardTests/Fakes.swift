@@ -82,7 +82,11 @@ final class FakeStageHost: StageHosting, @unchecked Sendable {
     let me: DeviceID
     let world: FakeWorld
     var outOfMemory = false
+    /// This device's model directory has no vision tower: it cannot be the vision host.
+    var lacksVisionFiles = false
     private(set) var loads = 0
+    /// The specs loaded, in order.
+    private(set) var specs: [StageSpec] = []
     private(set) var members: Set<DeviceID> = []
 
     init(me: DeviceID, world: FakeWorld) {
@@ -93,7 +97,11 @@ final class FakeStageHost: StageHosting, @unchecked Sendable {
     func load(_ spec: StageSpec, directory: URL, members: Set<DeviceID>) async throws -> LoadedStage {
         try await Task.sleep(nanoseconds: 2_000_000)
         if outOfMemory { throw OrchardUnavailable("not enough memory: the layers need 9.9 GB, 1.0 GB is available") }
+        if spec.visionHost == me, lacksVisionFiles {
+            throw OrchardUnavailable("this device was asked to encode the images, but its model directory lacks the vision tower")
+        }
         loads += 1
+        specs.append(spec)
         world.setLoaded(me, spec)
         return LoadedStage(memoryBytes: UInt64(spec.layers.count) * 480_000_000)
     }
@@ -107,6 +115,8 @@ final class FakeOriginHost: OriginHosting, @unchecked Sendable {
     let me: DeviceID
     let world: FakeWorld
     var sessions: [FakeServingSession] = []
+    /// The specs the origin's sessions were opened with, in order.
+    private(set) var specs: [StageSpec] = []
     init(me: DeviceID, world: FakeWorld) {
         self.me = me
         self.world = world
@@ -115,6 +125,7 @@ final class FakeOriginHost: OriginHosting, @unchecked Sendable {
     func open(spec: StageSpec, directory: URL, me: DeviceID) async throws -> ServingSession {
         let session = FakeServingSession(me: me, world: world, layers: spec.layers)
         sessions.append(session)
+        specs.append(spec)
         world.setLoaded(me, spec)
         return session
     }

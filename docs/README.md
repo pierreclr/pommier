@@ -28,6 +28,9 @@ What lives where, so that a new note has an obvious home.
 | [Apple chips](research/apple-chips-2026-12.md) (in French) | Memory bandwidth and memory sizes of M1 to M6, the basis of the placement rule. |
 | [Model survey](research/model-survey-2026-12.md) | Which open-weight models suit layer-wise sharing? |
 | [Model sweep](research/model-sweep-2026-12.md) | Candidates measured or ruled out. |
+| [What really limits speed](research/hardware-yardstick-2026-12.md) | Memory pressure, heat, cables and compute units on three devices, measured with a voice, an image and a speech model. |
+| [Where a ring loses its speed](research/ring-speed-2026-12.md) | Why a pair ran at 8 tokens/s instead of 28: unwired weights, a GPU that idles between tokens, weights taken back during a pause, a chat read again at each turn; and the model's draft head. |
+| [Open leads, December 2026](research/open-leads-2026-12.md) | What was left open when work paused: a smaller quantization, the draft head in the app, three devices, the origin under memory pressure. |
 | [Beyond text](research/beyond-text-2026-12.md) | Does the approach extend to speech, vision, image generation? |
 
 ## Writing a study

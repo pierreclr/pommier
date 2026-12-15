@@ -13,6 +13,8 @@ struct CompletionJob: Sendable {
     var images: [PromptImage] = []
     var maxTokens: Int
     var sampling: Sampling = .greedy
+    /// The request's `prompt_cache_key`, if any.
+    var cacheKey: String?
     var stopSequences: [String]
     var startsInReasoning: Bool
     var reasoningEndMarker: String
@@ -33,6 +35,8 @@ struct CompletionOutcome: Sendable {
     var reasoning: String
     var toolCalls: [ToolCall]
     var promptTokens: Int
+    /// Prompt tokens the generator did not read again (a kept context).
+    var cachedPromptTokens: Int
     var completionTokens: Int
     var reasoningTokens: Int
     var measurements: GenerationMeasurements
@@ -56,7 +60,7 @@ struct CompletionEngine {
         let stopIDs = tokenizer.stopTokenIDs
         let stream = generator.generate(
             GenerationRequest(promptTokenIDs: job.promptTokenIDs, maxTokens: job.maxTokens, stopTokenIDs: stopIDs, images: job.images,
-                              sampling: job.sampling)
+                              sampling: job.sampling, cacheKey: job.cacheKey)
         )
 
         var decoder = IncrementalDecoder()
@@ -174,6 +178,7 @@ struct CompletionEngine {
             toolCalls: toolCalls,
             // The generator's count includes expanded image placeholders.
             promptTokens: measurements.promptTokens ?? job.promptTokenIDs.count,
+            cachedPromptTokens: measurements.cachedPromptTokens ?? 0,
             completionTokens: generated,
             reasoningTokens: reasoningTokens,
             measurements: measurements,
@@ -205,27 +210,38 @@ struct CompletionEngine {
     }
 }
 
-/// Serves generation requests one at a time, in arrival order. While one runs, up to
-/// `maxWaiting` more wait in line; beyond that, `acquire` fails with `GateFull` and the client
-/// gets 429 with `Retry-After`. A waiting request whose client disconnects leaves the line.
+/// Serves up to `permits` generation requests at once (one by default), the others in arrival
+/// order. While the permits are taken, up to `maxWaiting` more requests wait in line; beyond
+/// that, `acquire` fails with `GateFull` and the client gets 429 with `Retry-After`. A waiting
+/// request whose client disconnects leaves the line.
 actor GenerationGate {
     struct GateFull: Error {}
 
     private let maxWaiting: Int
-    private var busy = false
+    private var permits: Int
+    private var running = 0
     private var waiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
     private var nextID: UInt64 = 0
 
-    init(maxWaiting: Int) {
+    init(maxWaiting: Int, permits: Int = 1) {
         self.maxWaiting = max(0, maxWaiting)
+        self.permits = max(1, permits)
     }
 
-    var isBusy: Bool { busy }
+    /// Every permit is taken: a new request waits.
+    var isBusy: Bool { running >= permits }
+    var inFlight: Int { running }
     var waiting: Int { waiters.count }
 
-    func acquire() async throws {
-        if !busy {
-            busy = true
+    /// `permits`: how many requests may run at once from now on, when the generator knows (the
+    /// pipeline can hold more or fewer conversations after a new placement); `nil` keeps it.
+    func acquire(permits new: Int? = nil) async throws {
+        if let new, new != permits {
+            permits = max(1, new)
+            admit()
+        }
+        if running < permits, waiters.isEmpty {
+            running += 1
             return
         }
         guard waiters.count < maxWaiting else { throw GateFull() }
@@ -241,10 +257,14 @@ actor GenerationGate {
     }
 
     func release() {
-        if waiters.isEmpty {
-            busy = false
-        } else {
-            // The gate passes directly to the next in line.
+        running = max(0, running - 1)
+        admit()
+    }
+
+    /// The freed permits pass directly to the next in line.
+    private func admit() {
+        while running < permits, !waiters.isEmpty {
+            running += 1
             waiters.removeFirst().continuation.resume()
         }
     }

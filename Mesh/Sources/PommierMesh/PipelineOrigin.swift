@@ -54,7 +54,12 @@ public struct GenerationReport: Hashable, Sendable {
 /// Drives generation from this device: optionally runs the first slice locally, sends work
 /// down the pipeline, and receives each token straight from the last stage.
 ///
-/// Calls must not overlap (`MeshError.busy`). After a `stageUnavailable` or timeout error the
+/// Calls must not overlap (`MeshError.busy`), with one exception: `step`, `steps`, `reset` and
+/// `fork` (which counts as a call on its target slot) of different slots may be in flight together, each from its own caller (the API serving
+/// several conversations); `interleave` keeps several conversations in flight from one caller.
+/// A reply finds its caller by its request id: a call that may overlap another registers a
+/// mailbox of its own for its requests, and the connection readers deliver there what answers
+/// them; a lost link or a lost device is told to every caller. After a `stageUnavailable` or timeout error the
 /// origin is disconnected; `connect()` again (with a new route if the placement changed), then
 /// `reset()` and restart the generation: the stages' conversation state is lost.
 public final class PipelineOrigin: @unchecked Sendable {
@@ -109,10 +114,59 @@ public final class PipelineOrigin: @unchecked Sendable {
     private var returnChannel: FramedConnection?
     private var mailbox = Mailbox<Event>()
     private var connected = false
-    private var busy = false
+    /// A call that needs the pipeline to itself is running.
+    private var exclusive = false
+    /// Slots with a `step`, `steps` or `reset` in flight.
+    private var sharedSlots: Set<Int> = []
+    /// Mailboxes of the requests in flight that registered one, by request id.
+    private var waiters: [UInt32: Mailbox<Event>] = [:]
     private var nextRequestID: UInt32 = 0
     private var lastActivityNanoseconds = DispatchTime.now().uptimeNanoseconds
     private var keepAwake: Task<Void, Never>?
+
+    /// The output head runs on this device's stage instead of the last stage's: the last stage
+    /// sends back the state of its last row and the local runner chooses the candidates. With two
+    /// conversations in flight the slowest device sets the pace, and this moves a few milliseconds
+    /// a token from the last device to this one. Needs a local stage and remote stages; off by
+    /// default, POMMIER_HEAD_AT_ORIGIN=1 turns it on. Set it between calls only.
+    public var headAtOrigin = ProcessInfo.processInfo.environment["POMMIER_HEAD_AT_ORIGIN"] == "1"
+
+    /// What the last stage answered: the token, or its last state for this device's head.
+    private enum Reply {
+        case token(Int32, [TokenCandidate], [StageTiming])
+        case state(StageState, [StageTiming])
+
+        init?(_ message: WireMessage, isPending: (UInt32) -> Bool) {
+            switch message {
+            case .result(let id, let token, let candidates, let timings) where isPending(id):
+                self = .token(token, candidates, timings)
+            case .lastState(let id, let state, let timings) where isPending(id):
+                self = .state(state, timings)
+            default: return nil
+            }
+        }
+    }
+
+    /// The token of a reply; a state goes through the local head first, whose time is added as
+    /// one more timing of this device (with no layers). `wanted: false` skips the head: the token
+    /// after a chunk that is not the prompt's last is never used.
+    private func resolve(_ reply: Reply, wanted: Bool = true) async throws -> (Int32, [TokenCandidate], [StageTiming]) {
+        switch reply {
+        case .token(let token, let candidates, let timings): return (token, candidates, timings)
+        case .state(let state, var timings):
+            guard wanted else { return (0, [], timings) }
+            guard let hosted, let slice = localSlice else {
+                throw MeshError.protocolViolation("a state came back but this device has no stage for the output head")
+            }
+            let (output, micros) = try await hosted.head(state: state)
+            let end = slice.layers.upperBound
+            timings.append(StageTiming(device: me, layers: end..<end, computeMicroseconds: micros))
+            guard case .candidates(let list) = output, let best = list.first else {
+                throw MeshError.protocolViolation("the local head returned no candidate")
+            }
+            return (best.id, list, timings)
+        }
+    }
 
     /// - Parameter localRunner: the first slice, run on this device (created and called on
     ///   `executor`'s thread). `nil` when this device hosts no layers.
@@ -138,14 +192,90 @@ public final class PipelineOrigin: @unchecked Sendable {
     private func begin() throws {
         lock.lock()
         defer { lock.unlock() }
-        if busy { throw MeshError.busy }
-        busy = true
+        if exclusive || !sharedSlots.isEmpty { throw MeshError.busy }
+        exclusive = true
     }
 
     private func end() {
         lock.lock()
-        busy = false
+        exclusive = false
         lock.unlock()
+    }
+
+    /// A call on `slot` that other slots' calls may overlap.
+    private func beginShared(slot: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if exclusive || sharedSlots.contains(slot) { throw MeshError.busy }
+        sharedSlots.insert(slot)
+    }
+
+    private func endShared(slot: Int) {
+        lock.lock()
+        sharedSlots.remove(slot)
+        lock.unlock()
+    }
+
+    /// The replies to `requestID` go to `mailbox` until `unregister`.
+    private func register(_ requestID: UInt32, _ mailbox: Mailbox<Event>) {
+        lock.lock()
+        waiters[requestID] = mailbox
+        lock.unlock()
+    }
+
+    private func unregister(_ requestIDs: [UInt32]) {
+        lock.lock()
+        for id in requestIDs { waiters[id] = nil }
+        lock.unlock()
+    }
+
+    /// Hands an event to who waits for it: the mailbox registered for the request it answers,
+    /// else `shared` (the calls that have the pipeline to themselves read there). A lost link or
+    /// a lost device goes to every mailbox. `false` when a mailbox is full.
+    private func deliver(_ event: Event, shared: Mailbox<Event>) -> Bool {
+        var targets: [Mailbox<Event>] = []
+        var everyone = false
+        lock.lock()
+        switch event {
+        case .closed:
+            everyone = true
+        case .message(let message, _):
+            switch message {
+            case .error(let id, let code, _, _):
+                if id == 0 || code == .peerUnavailable { everyone = true } else if let box = waiters[id] { targets = [box] }
+            case .result(let id, _, _, _), .lastState(let id, _, _):
+                if let box = waiters[id] { targets = [box] }
+            case .resetDone(let id), .forkDone(let id):
+                if let box = waiters[id] { targets = [box] }
+            case .encodedImages(let id, _, _, _):
+                if let box = waiters[id] { targets = [box] }
+            default:
+                break
+            }
+        }
+        if everyone {
+            targets = [shared]
+            for box in waiters.values where !targets.contains(where: { $0 === box }) { targets.append(box) }
+        } else if targets.isEmpty {
+            // A late reply to an abandoned request, when no call reads the shared mailbox: dropped
+            // here, or such replies would pile up there until the peer seemed to flood the origin.
+            var answersARequest = false
+            if case .message(let message, _) = event {
+                switch message {
+                case .result, .lastState, .resetDone, .forkDone, .encodedImages, .error: answersARequest = true
+                default: break
+                }
+            }
+            if answersARequest, !exclusive {
+                lock.unlock()
+                return true
+            }
+            targets = [shared]
+        }
+        lock.unlock()
+        var delivered = true
+        for box in targets where !box.push(event) { delivered = false }
+        return delivered
     }
 
     // MARK: - Connection
@@ -251,17 +381,19 @@ public final class PipelineOrigin: @unchecked Sendable {
     }
 
     private func read(_ connection: FramedConnection, as link: Link, into mailbox: Mailbox<Event>) {
-        Task {
+        Task { [weak self] in
+            /// Without the origin there is nobody but the shared mailbox.
+            func hand(_ event: Event) -> Bool { self?.deliver(event, shared: mailbox) ?? mailbox.push(event) }
             while true {
                 do {
                     let message = try await connection.receive(timeout: nil)
-                    if !mailbox.push(.message(message, link)) {
+                    if !hand(.message(message, link)) {
                         connection.close()
-                        mailbox.push(.closed(link, MeshError.protocolViolation("peer floods the origin")))
+                        _ = hand(.closed(link, MeshError.protocolViolation("peer floods the origin")))
                         return
                     }
                 } catch {
-                    mailbox.push(.closed(link, error))
+                    _ = hand(.closed(link, error))
                     return
                 }
             }
@@ -373,22 +505,30 @@ public final class PipelineOrigin: @unchecked Sendable {
     /// One pass: `ids` through every stage; returns the chosen token and the timings.
     /// `positions`: the tokens' (t, h, w) rotary positions, three per id, for a prompt holding
     /// an image; every stage receives them.
-    public func step(ids: [Int32], positions: [Int32]? = nil) async throws -> PipelineStep {
+    /// `mark`: every stage then marks the conversation as it is after the pass, as a point
+    /// `fork` can start a copy from.
+    public func step(ids: [Int32], positions: [Int32]? = nil, slot: Int = 0, mark: Bool = false) async throws -> PipelineStep {
         if let positions, positions.count != 3 * ids.count {
             throw MeshError.protocolViolation("\(positions.count) positions for \(ids.count) tokens")
         }
-        try begin()
-        defer { end() }
-        return try await stepUnlocked(ids: ids, positions: positions)
+        try beginShared(slot: slot)
+        defer { endShared(slot: slot) }
+        return try await stepUnlocked(ids: ids, positions: positions, slot: slot, mark: mark)
     }
 
-    private func stepUnlocked(ids: [Int32], positions: [Int32]? = nil) async throws -> PipelineStep {
+    private func stepUnlocked(
+        ids: [Int32], positions: [Int32]? = nil, slot: Int = 0, mark: Bool = false
+    ) async throws -> PipelineStep {
         let started = DispatchTime.now().uptimeNanoseconds
-        let (requestID, firstConnection, mailbox) = try prepareRequest()
+        let (requestID, firstConnection, _) = try prepareRequest()
+        // Its own mailbox: another slot's pass may be on its way at the same time.
+        let mailbox = Mailbox<Event>()
+        register(requestID, mailbox)
+        defer { unregister([requestID]) }
         var timings: [StageTiming] = []
         var state: StageState?
         if let hosted, let slice = localSlice {
-            let (output, micros) = try await hosted.forward(ids: ids, positions: positions, state: nil)
+            let (output, micros) = try await hosted.forward(ids: ids, positions: positions, state: nil, slot: slot, mark: mark)
             timings.append(StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros))
             switch output {
             case .token, .candidates:
@@ -411,36 +551,227 @@ public final class PipelineOrigin: @unchecked Sendable {
         guard let firstConnection else { throw MeshError.notConnected }
         do {
             try await firstConnection.send(
-                .forward(requestID: requestID, ids: ids, positions: positions, state: state, timings: timings),
-                                           timeout: configuration.sendTimeout)
+                .forward(
+                    requestID: requestID, ids: ids, positions: positions, state: state, timings: timings, slot: UInt8(slot),
+                    headAtOrigin: headAtOrigin && hosted != nil, mark: mark),
+                timeout: configuration.sendTimeout)
         } catch {
             closeConnections()
             throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
         }
-        let (token, candidates, allTimings) = try await awaitReply(mailbox, requestID: requestID) {
-            message -> (Int32, [TokenCandidate], [StageTiming])? in
-            if case .result(let id, let token, let candidates, let timings) = message, id == requestID {
-                return (token, candidates, timings)
-            }
-            return nil
-        }
+        let reply = try await awaitReply(mailbox, requestID: requestID) { Reply($0) { $0 == requestID } }
+        let (token, candidates, allTimings) = try await resolve(reply)
         return PipelineStep(token: token, candidates: candidates, timings: allTimings,
                             roundTripMicroseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
     }
 
-    /// Starts a new conversation on every stage.
-    public func reset() async throws {
-        try begin()
-        defer { end() }
-        try await resetUnlocked()
+    /// Several passes in a row with the stages overlapping: while the remote stages work on one
+    /// chunk, the local stage computes the next. At most `window` chunks are on their way at any
+    /// time, which bounds the memory the states take. One step per chunk, in order; a step's
+    /// round trip then includes its wait behind the chunk before it.
+    ///
+    /// Passes one at a time when there is nothing to overlap: one chunk, no local stage, no
+    /// remote stage, or `window` below 2.
+    ///
+    /// `marking`: the chunks (by index) after which every stage marks the conversation, as `step`
+    /// does with `mark`.
+    ///
+    /// `onStep`: called with a chunk's index once every stage has read it (and marked the
+    /// conversation, when asked to), in order, while later chunks are still on their way.
+    public func steps(
+        chunks: [[Int32]], window: Int = 2, slot: Int = 0, marking: Set<Int> = [], onStep: ((Int) -> Void)? = nil
+    ) async throws -> [PipelineStep] {
+        try beginShared(slot: slot)
+        defer { endShared(slot: slot) }
+        guard chunks.count > 1, window > 1, let hosted, let slice = localSlice else {
+            var steps: [PipelineStep] = []
+            for (index, ids) in chunks.enumerated() {
+                steps.append(try await stepUnlocked(ids: ids, slot: slot, mark: marking.contains(index)))
+                onStep?(index)
+            }
+            return steps
+        }
+        var results = [PipelineStep?](repeating: nil, count: chunks.count)
+        var pending: [UInt32: (index: Int, started: UInt64)] = [:]
+        // One mailbox of its own for all its chunks: another slot's pass may be on its way.
+        let mailbox = Mailbox<Event>()
+        var registered: [UInt32] = []
+        defer { unregister(registered) }
+
+        /// Waits for the result of one chunk on its way, whichever comes first.
+        func collectOne() async throws {
+            let (id, reply) = try await awaitAnyResult(mailbox) { pending[$0] != nil }
+            guard let chunk = pending.removeValue(forKey: id) else { return }
+            let (token, candidates, timings) = try await resolve(reply, wanted: chunk.index == chunks.count - 1)
+            results[chunk.index] = PipelineStep(
+                token: token, candidates: candidates, timings: timings,
+                roundTripMicroseconds: (DispatchTime.now().uptimeNanoseconds - chunk.started) / 1000)
+            onStep?(chunk.index)
+        }
+
+        for (index, ids) in chunks.enumerated() {
+            let started = DispatchTime.now().uptimeNanoseconds
+            let (requestID, firstConnection, _) = try prepareRequest()
+            register(requestID, mailbox)
+            registered.append(requestID)
+            guard let firstConnection else { throw MeshError.notConnected }
+            let (output, micros) = try await hosted.forward(
+                ids: ids, positions: nil, state: nil, slot: slot, mark: marking.contains(index))
+            guard case .state(let state) = output else {
+                throw MeshError.protocolViolation("the local stage returned a token but remote stages follow")
+            }
+            let timings = [StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros)]
+            do {
+                try await firstConnection.send(
+                    .forward(
+                        requestID: requestID, ids: ids, positions: nil, state: state, timings: timings, slot: UInt8(slot),
+                        headAtOrigin: headAtOrigin, mark: marking.contains(index)),
+                    timeout: configuration.sendTimeout)
+            } catch {
+                closeConnections()
+                throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+            }
+            pending[requestID] = (index, started)
+            while pending.count >= window { try await collectOne() }
+        }
+        while !pending.isEmpty { try await collectOne() }
+        return results.compactMap { $0 }
     }
 
-    private func resetUnlocked() async throws {
-        let (requestID, firstConnection, mailbox) = try prepareRequest()
-        if let hosted { try await hosted.reset() }
+    /// The result of whichever request on its way answers first (`isPending` tells them from late
+    /// replies to abandoned requests); errors and lost links end the wait.
+    private func awaitAnyResult(
+        _ mailbox: Mailbox<Event>, isPending: (UInt32) -> Bool
+    ) async throws -> (UInt32, Reply) {
+        while true {
+            let event: Event
+            do {
+                event = try await mailbox.next(timeout: configuration.requestTimeout)
+            } catch {
+                closeConnections()
+                let devices = configuration.route.map(\.device.rawValue).joined(separator: " → ")
+                throw MeshError.timeout("no answer from the pipeline (\(devices)) within \(configuration.requestTimeout) s")
+            }
+            switch event {
+            case .message(let message, _):
+                if let reply = Reply(message, isPending: isPending) {
+                    switch message {
+                    case .result(let id, _, _, _), .lastState(let id, _, _): return (id, reply)
+                    default: break
+                    }
+                }
+                if case .error(let id, let code, let device, let text) = message,
+                   isPending(id) || id == 0 || code == .peerUnavailable {
+                    if code == .peerUnavailable {
+                        closeConnections()
+                        throw MeshError.stageUnavailable(device: device, detail: text)
+                    }
+                    throw MeshError.remote(code: code, device: device, message: text)
+                }
+            case .closed(let link, let error):
+                closeConnections()
+                throw MeshError.stageUnavailable(device: device(of: link), detail: "connection lost: \(error)")
+            }
+        }
+    }
+
+    /// What one conversation asks for next, in `interleave`.
+    public struct SlotWork: Sendable {
+        /// The tokens to read: the token just chosen, or a prompt (one chunk).
+        public var ids: [Int32]
+        /// Start a new conversation in the slot before reading them.
+        public var fresh: Bool
+        /// Where the output head runs for this pass; `nil` follows `headAtOrigin`. Chosen pass by
+        /// pass, it shares the head's time between this device and the last one.
+        public var headAtOrigin: Bool?
+        public init(ids: [Int32], fresh: Bool = false, headAtOrigin: Bool? = nil) {
+            self.ids = ids
+            self.fresh = fresh
+            self.headAtOrigin = headAtOrigin
+        }
+    }
+
+    /// Several conversations in flight at once, one per slot: while the remote stages compute a
+    /// pass of one conversation, the local stage computes a pass of another, so no stage waits
+    /// for the ring to come round. Each conversation still advances one pass at a time.
+    ///
+    /// `next(slot, previous)` is called whenever a slot has nothing on its way: first with `nil`,
+    /// then with the result of the slot's last pass. It returns the slot's next pass, or `nil`
+    /// when the slot is done; `interleave` returns once every slot is done. Slots are served in
+    /// the order their results came back. Needs a local stage and at least one remote stage.
+    public func interleave(
+        slots: Int, next: (_ slot: Int, _ previous: PipelineStep?) throws -> SlotWork?
+    ) async throws {
+        try begin()
+        defer { end() }
+        guard let hosted, let slice = localSlice else {
+            throw MeshError.notReady("interleaved conversations need a local stage")
+        }
+        var ready = Array(0..<max(1, slots))
+        var last = [PipelineStep?](repeating: nil, count: ready.count)
+        var pending: [UInt32: (slot: Int, started: UInt64)] = [:]
+        var mailbox: Mailbox<Event>?
+        while true {
+            if !ready.isEmpty {
+                let slot = ready.removeFirst()
+                guard let work = try next(slot, last[slot]) else { continue }
+                let started = DispatchTime.now().uptimeNanoseconds
+                let (requestID, firstConnection, box) = try prepareRequest()
+                mailbox = box
+                guard let firstConnection else { throw MeshError.notReady("interleaved conversations need a remote stage") }
+                do {
+                    if work.fresh {
+                        try await hosted.reset(slot: slot)
+                        // Its `resetDone` is not waited for: the stages take messages in order.
+                        try await firstConnection.send(.reset(requestID: requestID, slot: UInt8(slot)), timeout: configuration.sendTimeout)
+                    }
+                    let (output, micros) = try await hosted.forward(ids: work.ids, state: nil, slot: slot)
+                    guard case .state(let state) = output else {
+                        throw MeshError.protocolViolation("the local stage returned a token but remote stages follow")
+                    }
+                    let timings = [StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros)]
+                    try await firstConnection.send(
+                        .forward(
+                            requestID: requestID, ids: work.ids, positions: nil, state: state, timings: timings, slot: UInt8(slot),
+                            headAtOrigin: work.headAtOrigin ?? headAtOrigin),
+                        timeout: configuration.sendTimeout)
+                } catch let error as MeshError {
+                    throw error
+                } catch {
+                    closeConnections()
+                    throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+                }
+                pending[requestID] = (slot, started)
+            } else if let box = mailbox, !pending.isEmpty {
+                let (id, reply) = try await awaitAnyResult(box) { pending[$0] != nil }
+                guard let pass = pending.removeValue(forKey: id) else { continue }
+                let (token, candidates, timings) = try await resolve(reply)
+                last[pass.slot] = PipelineStep(
+                    token: token, candidates: candidates, timings: timings,
+                    roundTripMicroseconds: (DispatchTime.now().uptimeNanoseconds - pass.started) / 1000)
+                ready.append(pass.slot)
+            } else {
+                return
+            }
+        }
+    }
+
+    /// Starts a new conversation on every stage (in `slot`).
+    public func reset(slot: Int = 0) async throws {
+        try beginShared(slot: slot)
+        defer { endShared(slot: slot) }
+        try await resetUnlocked(slot: slot)
+    }
+
+    private func resetUnlocked(slot: Int = 0) async throws {
+        let (requestID, firstConnection, _) = try prepareRequest()
+        let mailbox = Mailbox<Event>()
+        register(requestID, mailbox)
+        defer { unregister([requestID]) }
+        if let hosted { try await hosted.reset(slot: slot) }
         guard let firstConnection else { return }
         do {
-            try await firstConnection.send(.reset(requestID: requestID), timeout: configuration.sendTimeout)
+            try await firstConnection.send(.reset(requestID: requestID, slot: UInt8(slot)), timeout: configuration.sendTimeout)
         } catch {
             closeConnections()
             throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
@@ -449,6 +780,91 @@ public final class PipelineOrigin: @unchecked Sendable {
             if case .resetDone(let id) = message, id == requestID { return true }
             return nil
         }
+    }
+
+    /// Makes slot `target` a copy of the first `tokens` tokens of slot `source`'s conversation on
+    /// every stage (the local one first), so that a conversation starting like another one reads
+    /// only what differs. `tokens` is a count `source` was marked at (`step` with `mark`), or all
+    /// it holds. Whatever `target` held is replaced. `target` may be `source` itself: the slot is
+    /// then cut back to a point it was marked at (a client that takes a turn back).
+    ///
+    /// Throws when a stage cannot make the copy; `target` may then hold the copy on some stages
+    /// only: `reset(slot:)` it before anything is read into it.
+    ///
+    /// `source` is only read, and its own passes may be in flight meanwhile: each stage makes the
+    /// copy between two of them. It must not be reset, nor read into from a fresh conversation,
+    /// until this returns: the stages could then copy from two different conversations. The caller
+    /// sees to that, this call does not hold `source`.
+    public func fork(from source: Int, to target: Int, keeping tokens: Int) async throws {
+        guard (0...Int(UInt8.max)).contains(source), (0...Int(UInt8.max)).contains(target),
+              tokens > 0, tokens <= Int(UInt32.max)
+        else { throw MeshError.protocolViolation("cannot copy \(tokens) tokens of slot \(source) to slot \(target)") }
+        try beginShared(slot: target)
+        defer { endShared(slot: target) }
+        let (requestID, firstConnection, _) = try prepareRequest()
+        let mailbox = Mailbox<Event>()
+        register(requestID, mailbox)
+        defer { unregister([requestID]) }
+        if let hosted { try await hosted.fork(from: source, to: target, keeping: tokens) }
+        guard let firstConnection else { return }
+        do {
+            try await firstConnection.send(
+                .fork(requestID: requestID, from: UInt8(source), to: UInt8(target), keeping: UInt32(tokens)),
+                timeout: configuration.sendTimeout)
+        } catch {
+            closeConnections()
+            throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+        }
+        _ = try await awaitReply(mailbox, requestID: requestID) { message -> Bool? in
+            if case .forkDone(let id) = message, id == requestID { return true }
+            return nil
+        }
+    }
+
+    /// The images of one prompt, encoded by a stage.
+    public struct RemoteImages: Hashable, Sendable {
+        /// The stage whose vision tower encoded them.
+        public var device: DeviceID
+        /// One entry per image file, in order.
+        public var images: [EncodedImageRows]
+        /// Preprocessing and tower on that stage; the rest of the wait is the transfer.
+        public var computeMicroseconds: UInt64
+        public var roundTripMicroseconds: UInt64
+    }
+
+    /// Sends the image files of one prompt to the first stage of the pipeline that holds the
+    /// model's vision tower and returns its rows, as its tower produced them. Other slots' passes
+    /// may be in flight meanwhile. A stage that fails, or a pipeline without a tower, throws: the
+    /// prompt is never read without its images.
+    public func encodeImages(_ files: [Data]) async throws -> RemoteImages {
+        guard !files.isEmpty else { throw MeshError.protocolViolation("no image to encode") }
+        let (requestID, firstConnection, _) = try prepareRequest()
+        guard let firstConnection else {
+            throw MeshError.notReady("no stage to encode the images: the pipeline has no remote stage")
+        }
+        let mailbox = Mailbox<Event>()
+        register(requestID, mailbox)
+        defer { unregister([requestID]) }
+        let started = DispatchTime.now().uptimeNanoseconds
+        do {
+            try await firstConnection.send(.encodeImages(requestID: requestID, images: files), timeout: configuration.sendTimeout)
+        } catch let error as WireError {
+            // Too many or too large for one frame: nothing was sent, the pipeline is intact.
+            throw MeshError.protocolViolation("the images cannot be sent: \(error)")
+        } catch {
+            closeConnections()
+            throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+        }
+        let reply = try await awaitReply(mailbox, requestID: requestID) { message -> RemoteImages? in
+            guard case .encodedImages(let id, let device, let images, let micros) = message, id == requestID else { return nil }
+            return RemoteImages(device: device, images: images, computeMicroseconds: micros, roundTripMicroseconds: 0)
+        }
+        guard reply.images.count == files.count else {
+            throw MeshError.protocolViolation("\(reply.images.count) images came back for \(files.count) sent")
+        }
+        var result = reply
+        result.roundTripMicroseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1000
+        return result
     }
 
     /// Measures every link of the pipeline with `samples` pings each: origin ↔ first remote

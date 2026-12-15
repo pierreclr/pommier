@@ -95,6 +95,7 @@ extension PommierServer {
             "prompt_tokens": .int(outcome.promptTokens),
             "completion_tokens": .int(outcome.completionTokens),
             "total_tokens": .int(outcome.promptTokens + outcome.completionTokens),
+            "prompt_tokens_details": ["cached_tokens": .int(outcome.cachedPromptTokens)],
             "completion_tokens_details": ["reasoning_tokens": .int(outcome.reasoningTokens)],
         ]
     }
@@ -221,6 +222,7 @@ extension PommierServer {
             promptTokenIDs: ids,
             maxTokens: try budget(promptTokens: ids.count, requested: plan.maxTokens),
             sampling: plan.sampling.resolved(defaults: configuration.defaultSampling),
+            cacheKey: plan.cacheKey,
             stopSequences: plan.stop,
             startsInReasoning: false,
             reasoningEndMarker: template.reasoningEndMarker,

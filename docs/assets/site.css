@@ -1,0 +1,33 @@
+/* Pommier's showcase page: black on white, white on black in dark mode, one accent for links. */
+:root { color-scheme: light dark; --ink: #000; --paper: #fff; --rule: #d4d4d4; --soft: #555; }
+@media (prefers-color-scheme: dark) { :root { --ink: #fff; --paper: #0b0b0b; --rule: #3a3a3a; --soft: #b0b0b0; } }
+* { box-sizing: border-box; }
+html { font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; background: var(--paper); color: var(--ink); }
+body { margin: 0 auto; max-width: 880px; padding: 24px 20px 64px; }
+header { text-align: center; padding: 8px 0 24px; border-bottom: 3px solid var(--ink); }
+header img { display: block; margin: 24px auto 8px; }
+@media (prefers-color-scheme: dark) { header img, figure img[src$=".svg"] { filter: invert(1); } }
+nav { display: flex; justify-content: flex-end; gap: 20px; font-size: 15px; }
+h1 { font-size: 44px; margin: 0; letter-spacing: -0.02em; }
+h2 { font-size: 26px; margin: 48px 0 12px; letter-spacing: -0.01em; }
+h3 { font-size: 18px; margin: 28px 0 6px; }
+.lede { font-size: 21px; line-height: 1.4; max-width: 34em; margin: 12px auto; }
+.meta { color: var(--soft); font-size: 15px; margin: 0 auto; text-align: center; }
+a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 3px; }
+p, li { max-width: 42em; }
+ul { padding-left: 1.2em; }
+li { margin: 8px 0; }
+figure { margin: 20px 0; }
+figure img { width: 100%; height: auto; display: block; border: 3px solid var(--ink); border-radius: 14px; background: #fff; }
+figcaption { color: var(--soft); font-size: 15px; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 15.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); }
+th { border-bottom: 3px solid var(--ink); font-weight: 600; }
+.passes { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin: 20px 0; }
+.passes figure { margin: 0; }
+.passes img { aspect-ratio: 16 / 10; object-fit: cover; }
+.button { display: inline-block; background: var(--ink); color: var(--paper); padding: 10px 18px; border-radius: 999px; text-decoration: none; font-weight: 600; margin-right: 14px; }
+.button:hover { opacity: 0.85; }
+footer { margin-top: 56px; padding-top: 16px; border-top: 3px solid var(--ink); color: var(--soft); font-size: 15px; }
+header p { margin-left: auto; margin-right: auto; }

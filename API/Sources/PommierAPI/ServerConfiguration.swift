@@ -103,7 +103,10 @@ public struct ServerConfiguration: Sendable {
     /// Serve the built-in test page at `GET /`.
     public var testPageEnabled = true
 
-    /// Generation requests that may wait while one is running. One more gets 429.
+    /// Generation requests served at once, unless the generator says how many it can hold
+    /// (`TextGenerating.concurrentGenerations`). One by default.
+    public var maxConcurrentGenerations = 1
+    /// Generation requests that may wait while those are running. One more gets 429.
     public var maxQueuedRequests = 4
     /// `Retry-After` value, in seconds, sent with 429.
     public var retryAfterSeconds = 2

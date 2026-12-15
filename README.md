@@ -12,6 +12,8 @@ Pommier est une preuve de concept au service d'une IA locale et frugale : utilis
 
 > **État : prototype précoce, construit en une journée.** Le moteur et les chiffres ci-dessous sont réels et mesurés. L'app fonctionne de bout en bout sur trois appareils : découverte, « frapper à la porte », téléchargement, service. Les liaisons ne sont pas encore chiffrées. Ne l'exposez pas hors d'un réseau de confiance.
 
+**Mesures du 15 décembre 2026.** Trois appareils reliés par câbles (MacBook Air M5 16 Go, MacBook Air M3 24 Go, iPad Air M4 12 Go) servent Qwen4-35B-A3B en 4 bits : 32 tk/s pour une conversation, 93 tk/s au total pour trois conversations en même temps. La démarche et la démonstration sont sur la page du projet : <https://pierreclr.github.io/pommier/>. Le détail des mesures est dans [docs/research/concurrent-serving-2026-12-15.md](docs/research/concurrent-serving-2026-12-15.md). Les tableaux plus bas datent d'avant ces mesures et gardent leurs conditions d'origine.
+
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
@@ -68,7 +70,7 @@ Les lignes ci-dessus ont été mesurées avec le moteur seul. Par l'app, de la d
 |---|---|---|---|
 | MacBook Air M5 (20 couches) + MacBook Air M3 (20 couches) | Wi-Fi | 13,8 tk/s | non détaillé |
 | MacBook Air M5 (13 couches) + iPad Air M4 (17 couches) + MacBook Air M3 (10 couches) | Câble USB-C, puis Wi-Fi | 10,7 à 11,6 tk/s | M5 26 ms, iPad 24 ms, M3 22 ms, réseau 10 ms en médiane, 74 ms au 95e centile |
-| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
+| Les trois mêmes, avec l'encodeur d'images (9 + 17 + 14 couches) (mesure antérieure, une seule conversation) | Câble USB-C, puis Wi-Fi | 8,1 à 8,5 tk/s | M5 25 ms, iPad 22 ms, M3 34 ms, réseau 19 ms en médiane, 131 ms au 95e centile |
 
 Dans ce dernier verger, une capture d'écran de 1280 × 800 (1 036 tokens de contexte) a été lue en 7,3 s et son texte restitué correctement.
 

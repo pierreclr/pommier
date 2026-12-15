@@ -173,6 +173,9 @@ enum RunCommand {
         say(String(
             format: "generated: %d tokens, %.1f tokens/s over %d steps (%@)", report.tokens.count,
             report.tokensPerSecond, report.decodeSteps, report.stoppedOnStopToken ? "stop token" : "token limit"))
+        if report.draftsSent > 0 {
+            say("MTP drafts: \(report.draftsHeld) of \(report.draftsSent) held")
+        }
         if !report.deviceTimes.isEmpty {
             say("time per token per device:")
             for time in report.deviceTimes {
@@ -313,6 +316,8 @@ enum CheckChunksCommand {
         let range = try layers(a.string("layers") ?? "0..<2")
         let tokens = try a.int("tokens", default: 4000)
         let chunkSize = try a.int("chunk-size", default: Chunking.defaultSize)
+        let promptFile = a.string("prompt-file")  // a text of your own in place of the repeated paragraph
+        let countFile = a.string("count-experts")  // writes [layer][expert] choice counts as JSON
         try a.checkAllUsed()
         guard range.lowerBound == 0 else { throw CLIError.usage("check-chunks runs a first stage: --layers 0..<k") }
         try model.validate(layers: range)
@@ -325,15 +330,24 @@ enum CheckChunksCommand {
             """
         var text = ""
         var ids: [Int32] = []
-        while ids.count < tokens {
+        if let promptFile {
+            ids = tokenizer.encode(ChatPrompt.qwen4SingleUser(try String(contentsOfFile: promptFile, encoding: .utf8)))
+        }
+        while promptFile == nil, ids.count < tokens {
             text += paragraph
             ids = tokenizer.encode(ChatPrompt.qwen4SingleUser(text))
         }
         let prompt = Array(ids.prefix(tokens))
         stamped("layers \(range): \(prompt.count) tokens, one pass versus chunks of \(chunkSize)")
-        let r = try await ChunkCheck.run(model: model, layers: range, prompt: prompt, chunkSize: chunkSize)
+        let r = try await ChunkCheck.run(
+            model: model, layers: range, prompt: prompt, chunkSize: chunkSize, countExperts: countFile != nil)
+        if let countFile, let counts = r.expertCounts {
+            try JSONSerialization.data(withJSONObject: ["tokens": prompt.count, "layers": counts]).write(to: URL(fileURLWithPath: countFile))
+            say("expert choices of \(counts.count) layers written to \(countFile)")
+        }
         say(String(format: "state: %d tokens × %d values (%@)", r.tokens, r.width, "\(r.dtype)"))
         say(String(format: "time: one pass %.2f s, chunks %.2f s", r.singlePassSeconds, r.chunkedSeconds))
+        say(String(format: "checksum of the chunked state: %.6f", r.checksum))
         say(String(
             format: "identical values: %d of %d (%.2f %%)", r.identicalValues, r.totalValues,
             100 * Double(r.identicalValues) / Double(max(1, r.totalValues))))

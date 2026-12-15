@@ -195,6 +195,33 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(generator.requests.count, 2)
     }
 
+    func testTwoGenerationsAtOnceWhenTwoArePermitted() async throws {
+        let (port, generator) = try await start(script: Array(repeating: 2004, count: 15), delay: .milliseconds(20)) {
+            $0.maxConcurrentGenerations = 2
+            $0.maxQueuedRequests = 1
+            $0.retryAfterSeconds = 3
+        }
+        let first = Task { try await postJSON(port: port, path: "/v1/chat/completions", self.hello) }
+        let second = Task { try await postJSON(port: port, path: "/v1/chat/completions", self.hello) }
+        // Both run together: neither waits for the other.
+        let together = await eventually { generator.active == 2 }
+        XCTAssertTrue(together)
+        let third = Task { try await postJSON(port: port, path: "/v1/chat/completions", self.hello) }
+        try await Task.sleep(for: .milliseconds(100))
+        let health = try await rawRequest(port: port, path: "/health")
+        XCTAssertEqual(health.json?["busy"], true)
+        XCTAssertEqual(health.json?["running"], 2)
+        XCTAssertEqual(health.json?["waiting"], 1)
+        // Two running and one in line: one more is refused.
+        let fourth = try await postJSON(port: port, path: "/v1/chat/completions", hello)
+        XCTAssertEqual(fourth.status, 429)
+        XCTAssertEqual(fourth.headers["retry-after"], "3")
+        let results = try await [first.value, second.value, third.value]
+        XCTAssertEqual(results.map(\.status), [200, 200, 200])
+        XCTAssertEqual(generator.maxActive, 2)
+        XCTAssertEqual(generator.requests.count, 3)
+    }
+
     func testReasoningSplit() async throws {
         let (port, _) = try await start("Let me think.</think>\n\nAnswer.")
         let body = #"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":"high"}"#
@@ -299,6 +326,86 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(response.json?["error"]?["code"], "context_length_exceeded")
     }
 
+    // MARK: Kept contexts
+
+    func testCachedTokensAreReported() async throws {
+        let (port, generator) = try await start("Hello world")
+        // A generator that says nothing of it: nothing was kept.
+        let plain = try await postJSON(port: port, path: "/v1/chat/completions", hello)
+        XCTAssertEqual(plain.json?["usage"]?["prompt_tokens_details"]?["cached_tokens"], 0)
+        generator.cachedPromptTokens = 5
+        let response = try await postJSON(port: port, path: "/v1/chat/completions", hello)
+        XCTAssertEqual(response.json?["usage"]?["prompt_tokens_details"]?["cached_tokens"], 5)
+        let stream = try await postJSON(port: port, path: "/v1/chat/completions", streamBody(#","stream_options":{"include_usage":true}"#))
+        let usage = try XCTUnwrap(stream.events.last?["usage"])
+        XCTAssertEqual(usage["prompt_tokens_details"]?["cached_tokens"], 5)
+        XCTAssertNotNil(usage["prompt_tokens"]?.intValue)
+    }
+
+    func testPromptCacheKeyReachesTheGenerator() async throws {
+        let (port, generator) = try await start("Hello")
+        let keyed = #"{"prompt_cache_key":"agent-1","messages":[{"role":"user","content":"Hi"}]}"#
+        let response = try await postJSON(port: port, path: "/v1/chat/completions", keyed)
+        XCTAssertEqual(response.status, 200)
+        _ = try await postJSON(port: port, path: "/v1/chat/completions", hello)
+        XCTAssertEqual(generator.requests.map(\.cacheKey), ["agent-1", nil])
+        let wrong = try await postJSON(port: port, path: "/v1/chat/completions", #"{"prompt_cache_key":7,"messages":[{"role":"user","content":"Hi"}]}"#)
+        XCTAssertEqual(wrong.status, 400)
+        XCTAssertEqual(wrong.json?["error"]?["param"], "prompt_cache_key")
+    }
+
+    func testReleasingContexts() async throws {
+        let (port, generator) = try await start("Hello")
+        generator.contextLimit = 16
+        for key in ["agent-1", "agent 2", "agent-3"] {
+            let body = #"{"prompt_cache_key":"\#(key)","messages":[{"role":"user","content":"Hi"}]}"#
+            let response = try await postJSON(port: port, path: "/v1/chat/completions", body)
+            XCTAssertEqual(response.status, 200)
+        }
+        let before = try await rawRequest(port: port, path: "/health")
+        XCTAssertEqual(before.json?["contexts"], 3)
+        // The key is percent-decoded.
+        let one = try await rawRequest(port: port, method: "DELETE", path: "/v1/contexts/agent%202")
+        XCTAssertEqual(one.status, 200)
+        XCTAssertEqual(one.json?["released"], 1)
+        XCTAssertEqual(generator.keptKeys, ["agent-1", "agent-3"])
+        let unknown = try await rawRequest(port: port, method: "DELETE", path: "/v1/contexts/nobody")
+        XCTAssertEqual(unknown.status, 200)
+        XCTAssertEqual(unknown.json?["released"], 0)
+        let all = try await rawRequest(port: port, method: "DELETE", path: "/v1/contexts")
+        XCTAssertEqual(all.status, 200)
+        XCTAssertEqual(all.json?["released"], 2)
+        XCTAssertEqual(generator.keptKeys, [])
+        let after = try await rawRequest(port: port, path: "/health")
+        XCTAssertEqual(after.json?["contexts"], 0)
+        let wrongMethod = try await rawRequest(port: port, path: "/v1/contexts")
+        XCTAssertEqual(wrongMethod.status, 405)
+        XCTAssertEqual(wrongMethod.headers["allow"], "DELETE")
+    }
+
+    func testReleasingContextsNeedsTheAPIKey() async throws {
+        let (port, _) = try await start("Hello") { $0.apiKey = "secret" }
+        let refused = try await rawRequest(port: port, method: "DELETE", path: "/v1/contexts")
+        XCTAssertEqual(refused.status, 401)
+        let allowed = try await rawRequest(port: port, method: "DELETE", path: "/v1/contexts", headers: ["Authorization": "Bearer secret"])
+        XCTAssertEqual(allowed.status, 200)
+    }
+
+    func testHealthShowsCapacityAndContexts() async throws {
+        let (port, generator) = try await start("Hello") { $0.maxConcurrentGenerations = 3 }
+        // A generator that keeps no context: the capacity only.
+        let plain = try await rawRequest(port: port, path: "/health")
+        XCTAssertEqual(plain.json?["capacity"], 3)
+        XCTAssertEqual(plain.json?["running"], 0)
+        XCTAssertEqual(plain.json?["waiting"], 0)
+        XCTAssertNil(plain.json?["contexts"])
+        XCTAssertNil(plain.json?["max_contexts"])
+        generator.contextLimit = 16
+        let health = try await rawRequest(port: port, path: "/health")
+        XCTAssertEqual(health.json?["contexts"], 0)
+        XCTAssertEqual(health.json?["max_contexts"], 16)
+    }
+
     // MARK: Other endpoints
 
     func testModelsAndHealth() async throws {
@@ -308,6 +415,7 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(models.json?["data"]?.arrayValue?.first?["id"], "test-model")
         let one = try await rawRequest(port: port, path: "/v1/models/test-model")
         XCTAssertEqual(one.json?["id"], "test-model")
+        XCTAssertEqual(one.json?["context_length"], 4096)
         let missing = try await rawRequest(port: port, path: "/v1/models/other")
         XCTAssertEqual(missing.status, 404)
         XCTAssertEqual(missing.json?["error"]?["code"], "model_not_found")

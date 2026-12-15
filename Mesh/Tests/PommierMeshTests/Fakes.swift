@@ -43,6 +43,8 @@ final class FakeRunner: StageRunner {
     let owner: UInt64
     var history: UInt32 = 0
     var delay: TimeInterval
+    /// This runner cannot copy a conversation.
+    var refusesForks = false
     private(set) var calls = 0
 
     init(slice: StageSlice, isLast: Bool, delay: TimeInterval = 0) {
@@ -68,6 +70,92 @@ final class FakeRunner: StageRunner {
     func reset() throws {
         check("reset")
         history = 0
+        marks[slot] = nil
+    }
+
+    /// The lengths at which each slot's conversation was marked.
+    private var marks: [Int: Set<UInt32>] = [:]
+    /// Copies made by every runner, keyed by its layers, in call order.
+    static let forkLog = ForkLog()
+
+    func mark(slot: Int) throws {
+        select(slot)
+        marks[slot, default: []].insert(history)
+    }
+
+    func fork(from source: Int, to target: Int, keeping tokens: Int) throws {
+        check("fork")
+        if refusesForks { throw MeshError.protocolViolation("this runner copies nothing") }
+        let held = source == slot ? history : parked[source] ?? 0
+        guard tokens > 0, UInt32(tokens) == held || marks[source]?.contains(UInt32(tokens)) == true else {
+            throw MeshError.protocolViolation("slot \(source) was not marked at \(tokens) tokens")
+        }
+        if target == slot { history = UInt32(tokens) } else { parked[target] = UInt32(tokens) }
+        marks[target] = (marks[source] ?? []).filter { $0 <= UInt32(tokens) }
+        Self.forkLog.record(slice.layers, [source, target, tokens])
+    }
+
+    /// The histories of the conversations set aside, by slot; `history` is the current slot's.
+    private var parked: [Int: UInt32] = [:]
+    private var slot = 0
+
+    private func select(_ target: Int) {
+        guard target != slot else { return }
+        parked[slot] = history
+        history = parked.removeValue(forKey: target) ?? 0
+        slot = target
+    }
+
+    func reset(slot: Int) throws {
+        select(slot)
+        try reset()
+    }
+
+    func forward(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput {
+        select(slot)
+        return try forward(ids: ids, positions: positions, state: state)
+    }
+
+    private var skipHead = false
+
+    func forwardWithoutHead(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput {
+        select(slot)
+        skipHead = true
+        defer { skipHead = false }
+        guard case .state(let all) = try forward(ids: ids, positions: positions, state: state) else {
+            throw MeshError.protocolViolation("no state")
+        }
+        let row = slice.stateWidth * 4
+        return .state(StageState(width: all.width, dtype: all.dtype, bytes: all.bytes.suffix(row)))
+    }
+
+    /// The head of the reference runner, on one row of lanes.
+    func head(state: StageState) throws -> StageOutput {
+        check("head")
+        let lanes = state.bytes.withUnsafeBytes { raw in
+            (0..<(state.bytes.count / 4)).map { UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self)) }
+        }
+        let mixed = lanes.reduce(UInt32(2_166_136_261)) { ($0 ^ $1) &* 16_777_619 }
+        return .candidates([TokenCandidate(id: Int32(mixed % vocabulary), logit: 0)])
+    }
+
+    /// This runner holds the (fake) vision tower; `failsImages` makes its encoding fail.
+    var hostsVisionTower = false
+    var failsImages = false
+
+    /// What the fake tower makes of one image file: one 16-bit row of two values per byte.
+    static func rows(of file: Data) -> EncodedImageRows {
+        var bytes = Data()
+        for byte in file { bytes.append(contentsOf: [byte, byte ^ 0xFF, byte &+ 1, 0x3C]) }
+        return EncodedImageRows(
+            sourceWidth: file.count * 10, sourceHeight: 7, resizedWidth: file.count * 2, resizedHeight: 2, gridT: 1, gridH: 1,
+            gridW: file.count, features: StageState(width: 2, dtype: .float16, bytes: bytes))
+    }
+
+    func imageRows(of files: [Data]) throws -> [EncodedImageRows] {
+        check("imageRows")
+        if failsImages { throw MeshError.protocolViolation("the image could not be decoded") }
+        return files.map(Self.rows(of:))
     }
 
     /// Positions received by every runner, keyed by its layers, in call order.
@@ -103,7 +191,7 @@ final class FakeRunner: StageRunner {
             }
         }
         history &+= UInt32(ids.count)
-        if isLast {
+        if isLast && !skipHead {
             let lastRow = lanes[((ids.count - 1) * width)...]
             let mixed = lastRow.reduce(UInt32(2_166_136_261)) { ($0 ^ $1) &* 16_777_619 }
             return .token(Int32(mixed % vocabulary))
@@ -126,6 +214,18 @@ func referenceTokens(layers: Int, prompt: [Int32], maxTokens: Int, stop: Set<Int
         current = next
     }
     return tokens
+}
+
+final class ForkLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [Range<Int>: [[Int]]] = [:]
+    func record(_ layers: Range<Int>, _ fork: [Int]) {
+        lock.lock(); entries[layers, default: []].append(fork); lock.unlock()
+    }
+    func calls(_ layers: Range<Int>) -> [[Int]] {
+        lock.lock(); defer { lock.unlock() }; return entries[layers] ?? []
+    }
+    func clear() { lock.lock(); entries = [:]; lock.unlock() }
 }
 
 final class PositionLog: @unchecked Sendable {

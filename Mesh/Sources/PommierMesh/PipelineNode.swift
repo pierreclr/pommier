@@ -352,14 +352,16 @@ public final class PipelineNode: @unchecked Sendable {
             upstream.sendQuietly(.error(requestID: id, code: code, device: device, message: text))
         }
         switch message {
-        case .forward(let id, let ids, let positions, let state, var timings):
+        case .forward(let id, let ids, let positions, let state, var timings, let slot, let headAtOrigin, let mark):
             session.lastForwardNanoseconds = DispatchTime.now().uptimeNanoseconds
             session.lastRequestID = id
             if let broken = brokenState(session) {
                 fail(id, .peerUnavailable, broken.0, broken.1)
                 return
             }
-            if let state, state.bytes.count != ids.count * state.width * state.dtype.byteSize {
+            // DEVELOPMENT: a leading -1 is the rewind marker of a speculative pass; it has no state row.
+            let stateRows = ids.first == -1 ? ids.count - 1 : ids.count
+            if let state, state.bytes.count != stateRows * state.width * state.dtype.byteSize {
                 fail(id, .protocolViolation, me, "state holds \(state.bytes.count) bytes for \(ids.count) tokens of width \(state.width)")
                 return
             }
@@ -370,7 +372,10 @@ public final class PipelineNode: @unchecked Sendable {
             let output: StageOutput
             let micros: UInt64
             do {
-                (output, micros) = try await hosted.forward(ids: ids, positions: positions, state: state)
+                // Only the last stage has a head to leave to the origin.
+                (output, micros) = try await hosted.forward(
+                    ids: ids, positions: positions, state: state, slot: Int(slot),
+                    withHead: !(headAtOrigin && session.next == nil), mark: mark)
             } catch {
                 fail(id, .runnerFailed, me, "layers \(slice.layers): \(error)")
                 return
@@ -379,12 +384,18 @@ public final class PipelineNode: @unchecked Sendable {
             switch output {
             case .state(let next):
                 guard let downstream = session.downstream else {
-                    fail(id, .protocolViolation, me, "the last stage produced a state instead of a token")
+                    guard headAtOrigin else {
+                        fail(id, .protocolViolation, me, "the last stage produced a state instead of a token")
+                        return
+                    }
+                    session.replyConnection.sendQuietly(.lastState(requestID: id, state: next, timings: timings))
                     return
                 }
                 do {
                     try await downstream.send(
-                        .forward(requestID: id, ids: ids, positions: positions, state: next, timings: timings),
+                        .forward(
+                            requestID: id, ids: ids, positions: positions, state: next, timings: timings, slot: slot,
+                            headAtOrigin: headAtOrigin, mark: mark),
                         timeout: configuration.sendTimeout)
                 } catch {
                     markBroken(session, detail: "sending to it failed: \(error)")
@@ -408,9 +419,9 @@ public final class PipelineNode: @unchecked Sendable {
                 session.replyConnection.sendQuietly(
                     .result(requestID: id, token: token, candidates: candidates, timings: timings))
             }
-        case .reset(let id):
+        case .reset(let id, let slot):
             do {
-                try await hosted.reset()
+                try await hosted.reset(slot: Int(slot))
             } catch {
                 fail(id, .runnerFailed, me, "reset: \(error)")
                 return
@@ -418,11 +429,59 @@ public final class PipelineNode: @unchecked Sendable {
             if let broken = brokenState(session) {
                 fail(id, .peerUnavailable, broken.0, broken.1)
             } else if let downstream = session.downstream {
-                do { try await downstream.send(.reset(requestID: id), timeout: configuration.sendTimeout) } catch {
+                do { try await downstream.send(.reset(requestID: id, slot: slot), timeout: configuration.sendTimeout) } catch {
                     markBroken(session, detail: "sending to it failed: \(error)")
                 }
             } else {
                 session.replyConnection.sendQuietly(.resetDone(requestID: id))
+            }
+        case .fork(let id, let from, let to, let keeping):
+            // A stage that cannot make the copy says so: the origin then reads the prompt whole,
+            // from a reset that reaches every stage, whatever the stages before this one copied.
+            do {
+                try await hosted.fork(from: Int(from), to: Int(to), keeping: Int(keeping))
+            } catch {
+                fail(id, .runnerFailed, me, "fork: \(error)")
+                return
+            }
+            if let broken = brokenState(session) {
+                fail(id, .peerUnavailable, broken.0, broken.1)
+            } else if let downstream = session.downstream {
+                do {
+                    try await downstream.send(.fork(requestID: id, from: from, to: to, keeping: keeping), timeout: configuration.sendTimeout)
+                } catch {
+                    markBroken(session, detail: "sending to it failed: \(error)")
+                }
+            } else {
+                session.replyConnection.sendQuietly(.forkDone(requestID: id))
+            }
+        case .encodeImages(let id, let files):
+            session.lastRequestID = id
+            guard hosted.hostsVisionTower else {
+                // Not here: the next stage may hold the tower. Its answer comes back through
+                // `watchDownstream`, like an error.
+                if let broken = brokenState(session) {
+                    fail(id, .peerUnavailable, broken.0, broken.1)
+                } else if let downstream = session.downstream {
+                    do { try await downstream.send(message, timeout: configuration.sendTimeout) } catch {
+                        markBroken(session, detail: "sending to it failed: \(error)")
+                    }
+                } else {
+                    fail(id, .notReady, me, "no stage of the pipeline holds the vision tower")
+                }
+                return
+            }
+            do {
+                let (rows, micros) = try await hosted.imageRows(of: files)
+                guard rows.count == files.count else {
+                    fail(id, .runnerFailed, me, "images: \(rows.count) encoded for \(files.count) sent")
+                    return
+                }
+                try await upstream.send(
+                    .encodedImages(requestID: id, device: me, images: rows, computeMicroseconds: micros),
+                    timeout: configuration.sendTimeout)
+            } catch {
+                fail(id, .runnerFailed, me, "images: \(error)")
             }
         case .probe(let id, let samples, let interval, var measurements):
             guard let downstream = session.downstream, let next = session.next else {
@@ -469,14 +528,18 @@ public final class PipelineNode: @unchecked Sendable {
             message: "next stage \(next.device) (layers \(next.layers)) is unavailable: \(detail)"))
     }
 
-    /// Reads the downstream link: relays errors upstream (their pings and pongs are handled by
-    /// the connection) and notices when the next stage disappears.
+    /// Reads the downstream link: relays errors, and the images a stage further down encoded,
+    /// upstream (their pings and pongs are handled by the connection) and notices when the next
+    /// stage disappears.
     private func watchDownstream(_ downstream: FramedConnection, next: RouteHop, session: Session) {
         Task { [weak self] in
             while true {
                 do {
                     let message = try await downstream.receive(timeout: nil)
-                    if case .error = message { session.upstream.sendQuietly(message) }
+                    switch message {
+                    case .error, .encodedImages: session.upstream.sendQuietly(message)
+                    default: break
+                    }
                 } catch {
                     guard let self else { return }
                     self.lock.lock()

@@ -33,6 +33,7 @@ let usage = """
           Probing opens a new pipeline session, which ends any conversation in progress.
 
       pommier check-chunks --model <dir> [--layers 0..<2] [--tokens N] [--chunk-size N]
+                           [--prompt-file PATH] [--count-experts FILE.json]
           Compare a first stage's state for a long prompt read in one pass and in chunks.
 
       pommier check-vision --model <dir> --image PATH [--image PATH]… [--layers 0..<4]
@@ -92,6 +93,41 @@ do {
     var arguments = try Arguments(commandLine, flags: knownFlags)
     switch command {
     case "node": try await NodeCommand.run(&arguments)
+    case "bench":
+        // pommier bench [--seconds N] [--only cpu|gpu]: N seconds of sustained GPU work after the short measures.
+        let seconds = try arguments.int("seconds", default: 60)
+        let only = arguments.string("only")  // "cpu" or "gpu": that sustained run alone
+        let models = arguments.string("relay")  // folder of scripts/relay-cost.py's Core ML models, or "none"
+        if let heat = arguments.string("heat") {
+            // pommier bench --heat <model.mlmodelc>[,<experts>,<tokens> | ,<GFLOP>g]: that block held on
+            // the Neural Engine. Without the flops, they come from the models.json beside the model.
+            let parts = heat.split(separator: ",").map(String.init)
+            var gflops: Double?
+            if parts.count == 3, let experts = Int(parts[1]), let tokens = Int(parts[2]) {
+                gflops = HardwareBench.expertGFLOP(experts: experts, tokens: tokens)
+            } else if parts.count == 2, parts[1].hasSuffix("g"), let value = Double(parts[1].dropLast()) {
+                gflops = value
+            } else if parts.count != 1 {
+                fail("--heat <model.mlmodelc>[,<experts>,<tokens> | ,<GFLOP>g]")
+            }
+            try arguments.checkAllUsed()
+            HardwareBench.heat(model: URL(fileURLWithPath: parts[0]), gflopsPerCall: gflops, seconds: Double(seconds)) { stamped($0) }
+            break
+        }
+        if let model = arguments.string("chunk-relay") {
+            // pommier bench --chunk-relay <model.mlmodelc> [--rounds N]: a chunk handed GPU -> Core ML -> GPU.
+            let rounds = try arguments.int("rounds", default: 200)
+            try arguments.checkAllUsed()
+            HardwareBench.chunkRelay(model: URL(fileURLWithPath: model), rounds: rounds) { stamped($0) }
+            break
+        }
+        try arguments.checkAllUsed()
+        if let models {
+            // pommier bench --relay <folder|none>: the cost of a hand-over between compute units.
+            HardwareBench.relay(coreML: models == "none" ? nil : URL(fileURLWithPath: models)) { stamped($0) }
+            break
+        }
+        HardwareBench.run(sustained: Double(seconds), only: only) { stamped($0) }
     case "run": try await RunCommand.run(&arguments)
     case "discover": try await DiscoverCommand.run(&arguments)
     case "probe": try await ProbeCommand.run(&arguments)

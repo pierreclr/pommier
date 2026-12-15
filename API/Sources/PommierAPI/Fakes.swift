@@ -95,8 +95,14 @@ public final class ScriptedGenerator: TextGenerating, @unchecked Sendable {
     /// When set, each image costs this many prompt tokens: the single `<|image_pad|>` counts
     /// as that many in the reported `promptTokens`, like a real vision preprocessor.
     public var tokensPerImage: Int?
+    /// When set, every generation reports this many prompt tokens as not read again.
+    public var cachedPromptTokens: Int?
+    /// When set, the generator keeps this many contexts at most: one per `prompt_cache_key` it
+    /// was asked with, until released.
+    public var contextLimit: Int?
 
     private let lock = NSLock()
+    private var _keptKeys: Set<String> = []
     private var _requests: [GenerationRequest] = []
     private var _cancellations = 0
     private var _active = 0
@@ -130,10 +136,28 @@ public final class ScriptedGenerator: TextGenerating, @unchecked Sendable {
     public var maxActive: Int { lock.withLock { _maxActive } }
     /// Streams that ran to their end.
     public var completions: Int { lock.withLock { _completions } }
+    /// Keys whose context is kept.
+    public var keptKeys: Set<String> { lock.withLock { _keptKeys } }
+
+    public func contextUsage() async -> ContextUsage? {
+        contextLimit.map { ContextUsage(held: keptKeys.count, limit: $0) }
+    }
+
+    public func releaseContexts(key: String) async -> Int {
+        lock.withLock { _keptKeys.remove(key) == nil ? 0 : 1 }
+    }
+
+    public func releaseIdleContexts() async -> Int {
+        lock.withLock {
+            defer { _keptKeys = [] }
+            return _keptKeys.count
+        }
+    }
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         lock.withLock {
             _requests.append(request)
+            if let key = request.cacheKey { _keptKeys.insert(key) }
             _active += 1
             _maxActive = max(_maxActive, _active)
         }
@@ -143,6 +167,7 @@ public final class ScriptedGenerator: TextGenerating, @unchecked Sendable {
         let failure = failure
         let failAfter = failAfter
         let deviceNames = deviceNames
+        let cachedPromptTokens = cachedPromptTokens
         let promptTokens = tokensPerImage.map { perImage in
             request.promptTokenIDs.count + request.images.count * (perImage - 1)
         }
@@ -163,7 +188,8 @@ public final class ScriptedGenerator: TextGenerating, @unchecked Sendable {
                         tokensPerSecond: perToken > 0 ? 1 / perToken : 0,
                         devices: deviceNames.map { DeviceTiming(name: $0, millisecondsPerToken: share) },
                         networkMillisecondsPerToken: perToken * 1000 * 0.1,
-                        promptTokens: promptTokens
+                        promptTokens: promptTokens,
+                        cachedPromptTokens: cachedPromptTokens
                     )
                 }
                 do {

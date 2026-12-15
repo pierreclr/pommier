@@ -9,6 +9,11 @@ import Network
 /// `configuration.maxQueuedRequests` more wait in line (the client simply waits for its
 /// response); one more gets `429 Too Many Requests` with `Retry-After`. Other endpoints
 /// (models, health, page) answer at once, even during a generation.
+///
+/// Endpoints: `GET /health`, `GET /v1/models`, `GET /v1/models/{id}`,
+/// `POST /v1/chat/completions`, `POST /v1/completions`, `DELETE /v1/contexts` (frees every idle
+/// kept context), `DELETE /v1/contexts/{key}` (frees the one kept for that `prompt_cache_key`);
+/// Ollama: `GET /api/version`, `GET /api/tags`, `POST /api/show`, `POST /api/chat`.
 public final class PommierServer: @unchecked Sendable {
     public let configuration: ServerConfiguration
     let generator: TextGenerating
@@ -34,7 +39,7 @@ public final class PommierServer: @unchecked Sendable {
         self.generator = generator
         self.tokenizer = tokenizer
         self.template = template
-        self.gate = GenerationGate(maxWaiting: configuration.maxQueuedRequests)
+        self.gate = GenerationGate(maxWaiting: configuration.maxQueuedRequests, permits: configuration.maxConcurrentGenerations)
         self.log = log
     }
 
@@ -174,11 +179,11 @@ public final class PommierServer: @unchecked Sendable {
         }
 
         if request.method == "OPTIONS" {
-            var headers = context.headers + [("Allow", "GET, HEAD, POST, OPTIONS")]
+            var headers = context.headers + [("Allow", "GET, HEAD, POST, DELETE, OPTIONS")]
             if crossOriginAllowed {
                 let requested = request.header("access-control-request-headers") ?? "authorization, content-type"
                 headers += [
-                    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+                    ("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS"),
                     ("Access-Control-Allow-Headers", requested),
                     ("Access-Control-Max-Age", "600"),
                 ]
@@ -244,13 +249,25 @@ public final class PommierServer: @unchecked Sendable {
         case "/health":
             try expect("GET")
             let busy = await gate.isBusy
+            let running = await gate.inFlight
             let waiting = await gate.waiting
-            await send(context, .json(200, [
-                "status": "ok", "model": .string(configuration.model.id), "busy": .bool(busy), "waiting": .int(waiting),
-            ]), headOnly: headOnly)
+            // What a client that starts several agents needs to pace itself: how many requests
+            // generate at once, and how many conversations stay in memory between their turns.
+            let capacity = await generator.concurrentGenerations() ?? configuration.maxConcurrentGenerations
+            var health: JSONValue = [
+                "status": "ok", "model": .string(configuration.model.id), "busy": .bool(busy), "running": .int(running),
+                "waiting": .int(waiting), "capacity": .int(max(1, capacity)),
+            ]
+            if let usage = await generator.contextUsage() {
+                health = health.setting("contexts", .int(usage.held)).setting("max_contexts", .int(usage.limit))
+            }
+            await send(context, .json(200, health), headOnly: headOnly)
         case "/v1/models":
             try expect("GET")
             await send(context, .json(200, ["object": "list", "data": [modelObject()]]), headOnly: headOnly)
+        case "/v1/contexts":
+            try expect("DELETE")
+            await send(context, .json(200, ["released": .int(await generator.releaseIdleContexts())]))
         case "/v1/chat/completions":
             try expect("POST")
             try await chatCompletions(context)
@@ -277,6 +294,14 @@ public final class PommierServer: @unchecked Sendable {
                     throw APIError.notFound("The model '\(id)' does not exist. This server serves '\(configuration.model.id)'.", code: "model_not_found")
                 }
                 await send(context, .json(200, modelObject()), headOnly: headOnly)
+                return
+            }
+            if path.hasPrefix("/v1/contexts/") {
+                try expect("DELETE")
+                // The key is the request's `prompt_cache_key`. An unknown key releases nothing:
+                // the context may have been overwritten since, which is no error for the caller.
+                let key = String(path.dropFirst("/v1/contexts/".count)).removingPercentEncoding ?? ""
+                await send(context, .json(200, ["released": .int(await generator.releaseContexts(key: key))]))
                 return
             }
             throw APIError.notFound("No endpoint at \(path).", code: "unknown_url")
@@ -346,6 +371,8 @@ public final class PommierServer: @unchecked Sendable {
             "object": "model",
             "created": .int(configuration.model.created),
             "owned_by": "pommier",
+            // Not part of OpenAI's model object; coding agents read it to size their prompts.
+            "context_length": .int(configuration.model.contextLength),
         ]
     }
 
@@ -418,6 +445,7 @@ public final class PommierServer: @unchecked Sendable {
             images: plan.messages.flatMap(\.images),
             maxTokens: try budget(promptTokens: ids.count, requested: plan.maxTokens),
             sampling: plan.sampling.resolved(defaults: configuration.defaultSampling),
+            cacheKey: plan.cacheKey,
             stopSequences: plan.stop,
             startsInReasoning: template.outputStartsInReasoning(options: plan.options),
             reasoningEndMarker: template.reasoningEndMarker,
@@ -441,7 +469,7 @@ public final class PommierServer: @unchecked Sendable {
     /// Waits for the model. Throws 429 when the waiting line is full.
     func acquireModel() async throws {
         do {
-            try await gate.acquire()
+            try await gate.acquire(permits: await generator.concurrentGenerations())
         } catch is GenerationGate.GateFull {
             throw APIError.busy(retryAfter: configuration.retryAfterSeconds)
         }
