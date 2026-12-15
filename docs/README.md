@@ -4,7 +4,7 @@ What lives where, so that a new note has an obvious home.
 
 | Path | What goes there |
 |---|---|
-| [`../README.md`](../README.md) | What Pommier is, what to expect, how to build. The only page a newcomer must read. Written in French; English version in [`README.en.md`](../README.en.md). |
+| [`../README.md`](../README.md) | What Pommier is, what to expect, how to build. The only page a newcomer must read. Written in English; French in [`../README.fr.md`](../README.fr.md). |
 | [`../ROADMAP.md`](../ROADMAP.md) | Everything v0.1 does not do. An idea goes there, not into the code. |
 | `docs/` (this folder) | Reference documentation: how the project works **today**. Updated when the code changes. |
 | [`docs/measurements/`](measurements/) | Measured speeds per device and per orchard, with the method. Rows are added, never edited; contributions welcome. |
@@ -15,7 +15,7 @@ What lives where, so that a new note has an obvious home.
 
 ## Reference
 
-- [How it works](../README.en.md#how-it-works), with the [diagram](assets/how-it-works.svg).
+- [How it works](../README.md#how-it-works), with the [diagram](assets/how-it-works.svg).
 - Pipeline protocol (hidden states and tokens between devices): described at the top of [`WireProtocol.swift`](../Mesh/Sources/PommierMesh/WireProtocol.swift).
 - Control protocol (discovery, knock, plan): described at the top of [`ControlProtocol.swift`](../Orchard/Sources/PommierOrchard/ControlProtocol.swift).
 
