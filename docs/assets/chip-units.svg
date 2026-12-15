@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<title>The three compute units of one Apple chip, and what Pommier puts on each</title>
+<desc>One Apple chip holds a CPU, a GPU and a Neural Engine that share the same memory. Pommier runs the API and the n-gram table lookups on the CPU, the model's layers on the GPU, and leaves the Neural Engine free for a small separate model such as speech to text.</desc>
+<rect width="1080" height="560" fill="#fff"/>
+
+<text x="540" y="40" text-anchor="middle" font-size="20" font-weight="700">One Apple chip: three compute units, one memory</text>
+
+<!-- chip frame -->
+<rect x="40" y="64" width="1000" height="456" rx="18" fill="none" stroke="#000" stroke-width="3"/>
+
+<!-- units -->
+<g stroke="#000" stroke-width="2.5">
+<rect x="72" y="96" width="290" height="62" rx="8" fill="#fff"/>
+<rect x="395" y="96" width="290" height="62" rx="8" fill="#000"/>
+<rect x="718" y="96" width="290" height="62" rx="8" fill="#fff"/>
+</g>
+<g text-anchor="middle" font-weight="700" font-size="19">
+<text x="217" y="124">CPU</text>
+<text x="540" y="124" fill="#fff">GPU</text>
+<text x="863" y="124">Neural Engine</text>
+</g>
+<g text-anchor="middle" font-size="13">
+<text x="217" y="145">general, handles anything dynamic</text>
+<text x="540" y="145" fill="#fff">the fastest for a large model</text>
+<text x="863" y="145">fixed shapes, small models</text>
+</g>
+
+<!-- what Pommier puts there -->
+<g font-size="14">
+<text x="72" y="190" font-weight="700">In Pommier</text>
+<text x="72" y="212">The local API and the tokenizer.</text>
+<text x="72" y="232">Reads the rows of the n-gram table</text>
+<text x="72" y="252">from the SSD (11 GB never loaded).</text>
+<text x="72" y="284" font-weight="700">Measured</text>
+<text x="72" y="306">87 to 91 % idle while three</text>
+<text x="72" y="326">conversations generate.</text>
+
+<text x="395" y="190" font-weight="700">In Pommier</text>
+<text x="395" y="212">This device's slice of the model's</text>
+<text x="395" y="232">layers. On one device only, the</text>
+<text x="395" y="252">image encoder (0.9 GB).</text>
+<text x="395" y="284" font-weight="700">Measured</text>
+<text x="395" y="306">8 to 10 ms per token per device.</text>
+<text x="395" y="326">Generation is limited by memory</text>
+<text x="395" y="346">speed, not by compute.</text>
+
+<text x="718" y="190" font-weight="700">In Pommier</text>
+<text x="718" y="212">Free while the GPU serves. The</text>
+<text x="718" y="232">place for a small separate model:</text>
+<text x="718" y="252">speech to text.</text>
+<text x="718" y="284" font-weight="700">Measured (7 s of audio, M5)</text>
+<text x="718" y="306">0.67 s alone, 0.80 to 0.87 s with</text>
+<text x="718" y="326">the GPU fully loaded. On the GPU</text>
+<text x="718" y="346">instead: 4.4 to 6.5 s, GPU −45 %.</text>
+</g>
+
+<!-- arrows to memory -->
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs>
+<g stroke="#000" stroke-width="2.5" marker-start="url(#a)" marker-end="url(#a)">
+<line x1="217" y1="360" x2="217" y2="404"/>
+<line x1="540" y1="360" x2="540" y2="404"/>
+<line x1="863" y1="360" x2="863" y2="404"/>
+</g>
+
+<!-- unified memory -->
+<rect x="72" y="408" width="936" height="84" rx="8" fill="#fff" stroke="#000" stroke-width="2.5"/>
+<text x="540" y="436" text-anchor="middle" font-size="17" font-weight="700">Unified memory, shared by the three</text>
+<text x="540" y="458" text-anchor="middle" font-size="14">The CPU and the GPU read the same copy of the weights. The Neural Engine keeps its own copy,</text>
+<text x="540" y="478" text-anchor="middle" font-size="14">which is why a large model does not go there on a 12 or 16 GB device.</text>
+
+<text x="540" y="546" text-anchor="middle" font-size="14">Heat is shared too: on the fanless iPad, the GPU and the Neural Engine flat out together do not add up.</text>
+</svg>

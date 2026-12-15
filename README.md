@@ -130,6 +130,24 @@ Deux choses fixent la vitesse :
 
 Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque de calcul d'Apple pour ses puces.
 
+<p align="center"><img src="docs/assets/trio-architecture.svg" width="820" alt="Ce que porte chaque appareil au 15 décembre 2026, et pourquoi trois conversations ne coûtent presque rien de plus qu'une."></p>
+
+*Ce que porte chaque appareil au 15 décembre 2026, et pourquoi trois conversations ne coûtent presque rien de plus qu'une.*
+
+## Dans chaque puce
+
+<p align="center"><img src="docs/assets/chip-units.svg" width="820" alt="Schéma (légendes en anglais) : une puce Apple réunit un CPU, un GPU et un Neural Engine au-dessus d'une seule mémoire partagée. Pommier fait tourner l'API et la lecture de la table n-grammes sur le CPU, les couches du modèle sur le GPU, et laisse le Neural Engine libre pour un petit modèle à part, comme la transcription de la parole."></p>
+
+Une puce Apple n'est pas un seul processeur. Elle réunit un CPU, un GPU et un Neural Engine, et les trois travaillent sur la même mémoire. J'ai mesuré ce que chacun sait faire avant de décider qui fait quoi.
+
+**Le LLM reste sur le GPU.** Générer un token est limité par la vitesse à laquelle la puce lit sa mémoire, pas par sa puissance de calcul. Les trois unités partagent cette mémoire : mettre une deuxième unité sur le même modèle n'ajoute donc aucun token par seconde. J'ai essayé quand même : des blocs du modèle convertis pour le Neural Engine vont vite tout seuls (environ cinq fois le GPU de l'iPad sur de petits blocs) et perdent dans la chaîne. Le Neural Engine veut des formes figées, garde sa propre copie des poids, et chaque passage de relais entre deux unités coûte un délai fixe. Cette piste est fermée, chiffres à l'appui dans les notes de recherche.
+
+**Le Neural Engine est libre, il peut donc prendre un autre modèle.** Pendant que le GPU sert le LLM, le Neural Engine ne fait rien. Un petit modèle à part y a sa place, et la transcription de la parole est le candidat évident. Whisper transcrit 7 secondes d'audio en 0,67 s sur le Neural Engine du M5, et en 0,80 à 0,87 s quand le GPU est chargé à fond ; le GPU garde sa vitesse. Le même Whisper sur le GPU met 4,4 à 6,5 s sous charge et fait perdre jusqu'à 45 % au GPU. Sur l'anneau, l'encodeur de Whisper cadencé au rythme d'une dictée sur le Neural Engine de l'iPad a coûté 5 à 10 % de la vitesse de trois conversations. C'est mesuré, pas encore intégré à l'app.
+
+**L'encodeur d'images n'est chargé que sur un appareil.** Le modèle lit les images à travers un encodeur à part, de 0,9 Go. Il ne sert que lorsqu'une image arrive : aucune raison de le charger sur chaque appareil, ni sur celui qui reçoit la demande. Il était d'abord sur le Mac de 16 Go, à qui il ne restait que 8 % de mémoire libre. Il est maintenant sur le Mac de 24 Go : l'image voyage par le câble, y est encodée (5 à 6 s pour deux images) pendant que les couches de ce Mac gardent leur rythme, et le résultat revient en quelques centièmes de seconde. Le Mac de 16 Go est revenu à 24 % de mémoire libre. Sur le Neural Engine, le même encodeur était plus lent (3,4 s contre 1,5 s) et moins juste (9,7 % d'erreur contre 0,7 %) : il reste donc sur un GPU.
+
+C'est la règle que suit Pommier : un modèle est chargé une seule fois dans le parc, sur la puce qui a de la place, et les autres appareils l'atteignent par le câble.
+
 ## Ce qu'il faut
 
 - **Pour prêter du calcul :** un Mac ou un iPad à puce de série M (M1 ou plus récente).
@@ -174,6 +192,8 @@ Les essais sur d'autres modèles (un étage pour un modèle de voix, des blocs d
 - **La vitesse tenue est fixée par la chaleur.** Dix minutes à fond coûtent un tiers du débit à trois conversations.
 - **Le découpage à trois appareils avec relais se règle par des commandes de développement**, pas encore par l'app.
 - **Un agent relit parfois une partie de sa conversation** au lieu de reprendre où elle s'était arrêtée : environ un appel sur quatre lors du dernier essai, 7 à 19 s perdues à chaque fois. Cause non trouvée.
+- La transcription de la parole sur le Neural Engine est mesurée à part, pas intégrée à l'app.
+- Le modèle est livré avec une petite tête qui propose un deuxième token à chaque passe. Elle est codée et a été mesurée sur deux appareils : 56 à 94 % de ses propositions sont acceptées, sans gain net de vitesse (20 à 28 tokens par seconde contre 23 à 28). Elle est désactivée.
 - **La qualité des poids en 4 bits** par rapport au modèle en pleine précision n'a pas été mesurée ici.
 - **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de tokens.
 - **La première demande après le chargement paie une mise en route** de plusieurs secondes sur le premier appareil.

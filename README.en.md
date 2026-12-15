@@ -130,6 +130,24 @@ Two things set the speed:
 
 The computation uses [MLX](https://github.com/ml-explore/mlx), Apple's array framework for Apple silicon.
 
+<p align="center"><img src="docs/assets/trio-architecture.svg" width="820" alt="What each device holds on 15 December 2026, and why three conversations cost almost nothing more than one."></p>
+
+*What each device holds on 15 December 2026, and why three conversations cost almost nothing more than one.*
+
+## Inside each chip
+
+<p align="center"><img src="docs/assets/chip-units.svg" width="820" alt="Diagram: one Apple chip holds a CPU, a GPU and a Neural Engine over one shared memory. Pommier runs the API and the n-gram table lookups on the CPU, the model's layers on the GPU, and leaves the Neural Engine free for a small separate model such as speech to text."></p>
+
+An Apple chip is not one processor. It holds a CPU, a GPU and a Neural Engine, and all three work on the same memory. I measured what each one is good for before deciding who does what.
+
+**The language model stays on the GPU.** Generating a token is limited by how fast the chip reads its memory, not by how fast it computes. The three units share that memory, so putting a second unit on the same model adds no tokens per second. I tried anyway: blocks of the model converted for the Neural Engine run fast alone (about five times the iPad's GPU on small blocks) and lose inside the chain. The Neural Engine wants fixed shapes, keeps its own copy of the weights, and every hand-over between two units costs a fixed delay. That path is closed, with the numbers in the research notes.
+
+**The Neural Engine is free, so it can take another model.** While the GPU serves the language model, the Neural Engine does nothing. A small separate model fits there, and speech to text is the obvious one. Whisper transcribes 7 seconds of audio in 0.67 s on the M5's Neural Engine, and in 0.80 to 0.87 s when the GPU is fully loaded; the GPU keeps its speed. The same Whisper on the GPU takes 4.4 to 6.5 s under load and costs the GPU up to 45 %. On the ring, Whisper's encoder running at the rhythm of dictation on the iPad's Neural Engine cost 5 to 10 % of the speed of three conversations. This is measured, not yet built into the app.
+
+**The image encoder lives on one device only.** The model reads images through a separate encoder of 0.9 GB. It is only needed when an image arrives, so there is no reason to load it on every device, nor on the one that receives the request. It first sat on the 16 GB Mac, which was left with 8 % of its memory free. It now sits on the 24 GB Mac: the image travels over the cable, is encoded there (5 to 6 s for two images) while that Mac's layers keep their pace, and the result comes back in a few hundredths of a second. The 16 GB Mac is back to 24 % free. On the Neural Engine the same encoder was slower (3.4 s against 1.5 s) and less accurate (9.7 % error against 0.7 %), so it stays on a GPU.
+
+That is the rule Pommier follows: a model is loaded once in the orchard, on the chip that has room for it, and the other devices reach it over the cable.
+
 ## Requirements
 
 - **To lend compute:** a Mac or iPad with an M-series chip (M1 or later).
@@ -174,6 +192,8 @@ Experiments with other models (a stage for a voice model, blocks of an image mod
 - **Sustained speed is set by heat.** Ten minutes flat out cost a third of the throughput with three conversations.
 - **The three-device split with a relay is set with development commands**, not by the app yet.
 - **An agent sometimes reads part of its conversation again** instead of resuming where it stopped: about one call in four in the last trial, 7 to 19 s lost each time. Cause not found.
+- Speech to text on the Neural Engine is measured on the side, not built into the app.
+- The model ships with a small head that proposes a second token at each pass. It is coded and was measured on two devices: 56 to 94 % of its proposals are accepted, with no net gain in speed (20 to 28 tokens per second against 23 to 28). It is switched off.
 - **The quality of the 4-bit weights** against the full-precision model was not measured here.
 - **The model's reasoning mode is off unless asked for** (`reasoning_effort`: `low`, `high` or `xhigh`). It makes answers better on hard questions and much slower: the model can think for thousands of tokens.
 - **The first request after loading pays a warm-up** of several seconds on the first device.
