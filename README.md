@@ -4,15 +4,15 @@
 
 *[Read in English](README.en.md)*
 
+**Page du projet : <https://pierreclr.github.io/pommier/fr/>** : la démarche, les mesures, et un pommier en 3D écrit par des agents de code branchés sur Pommier.
+
 **Mettez en commun la mémoire de vos appareils Apple pour faire tourner un modèle de langage qu'aucun d'eux ne pourrait charger seul.**
 
 Un modèle de 35 milliards de paramètres demande environ 20 Go de mémoire. Un MacBook Air de 16 Go ne peut pas le charger. Un iPad de 12 Go non plus. Ensemble, si : Pommier découpe le modèle en tranches de couches, en confie une à chaque appareil, et fait passer le calcul d'un appareil à l'autre pour chaque token.
 
 Pommier est une preuve de concept au service d'une IA locale et frugale : utiliser le matériel qu'on a déjà, garder ses données chez soi, ne rien télécharger d'inutile.
 
-> **État : prototype précoce, construit en une journée.** Le moteur et les chiffres ci-dessous sont réels et mesurés. L'app fonctionne de bout en bout sur trois appareils : découverte, « frapper à la porte », téléchargement, service. Les liaisons ne sont pas encore chiffrées. Ne l'exposez pas hors d'un réseau de confiance.
-
-**Mesures du 15 décembre 2026.** Trois appareils reliés par câbles (MacBook Air M5 16 Go, MacBook Air M3 24 Go, iPad Air M4 12 Go) servent Qwen4-35B-A3B en 4 bits : 32 tk/s pour une conversation, 93 tk/s au total pour trois conversations en même temps. La démarche et la démonstration sont sur la page du projet : <https://pierreclr.github.io/pommier/>. Le détail des mesures est dans [docs/research/concurrent-serving-2026-12-15.md](docs/research/concurrent-serving-2026-12-15.md). Les tableaux plus bas datent d'avant ces mesures et gardent leurs conditions d'origine.
+> **État : preuve de concept.** Le moteur et les chiffres ci-dessous sont réels et mesurés. L'app fonctionne de bout en bout sur trois appareils : découverte, « frapper à la porte », téléchargement, service. Les liaisons ne sont pas encore chiffrées. Ne l'exposez pas hors d'un réseau de confiance.
 
 <p align="center">
 <picture>
@@ -21,7 +21,7 @@ Pommier est une preuve de concept au service d'une IA locale et frugale : utilis
 </picture>
 </p>
 
-*L'app telle qu'elle tourne aujourd'hui, sur trois appareils : un MacBook Air M5, un iPad Air M4 relié par câble et un MacBook Air M3 en Wi-Fi. Capture réelle, 10,6 tokens par seconde mesurés sur la dernière réponse.*
+*L'app telle qu'elle tourne aujourd'hui, sur trois appareils : un MacBook Air M5, un iPad Air M4 relié par câble et un MacBook Air M3 en Wi-Fi. Capture réelle, 10,6 tokens par seconde mesurés sur la dernière réponse. Capture antérieure aux mesures du 15 décembre.*
 
 ## Pourquoi
 
@@ -51,9 +51,37 @@ C'est pourquoi la v0.1 est volontairement étroite : un modèle, trois types de 
 - **Chaque appareil ne télécharge que sa tranche**, directement depuis Hugging Face. Un iPad qui héberge 17 couches sur 40 récupère 8,7 Go, pas 31 Go.
 - **Décide qui héberge quoi.** Le placement suit la mémoire prêtée par chaque appareil et le débit mémoire de sa puce : les puces rapides reçoivent plus de couches.
 - **Sert une API locale au format d'OpenAI**, à laquelle brancher n'importe quel outil qui parle ce format.
+- **Sert plusieurs conversations à la fois** : une en cours par appareil. À trois appareils, trois personnes attendent autant qu'une seule ; une quatrième demande patiente au lieu de ralentir les autres.
+- **Garde le contexte entre deux demandes.** Une conversation reprend là où elle s'était arrêtée, et deux conversations qui commencent par le même texte (les outils d'un agent, par exemple) ne le lisent qu'une fois. L'API annonce les tokens non relus dans `usage.prompt_tokens_details.cached_tokens` ; `DELETE /v1/contexts` efface les contextes gardés.
+- **Lit les images**, avec un encodeur d'images qui peut être hébergé par un autre appareil que celui qui reçoit la demande.
 - **Rien d'autre.** Pommier héberge l'inférence. Ce n'est ni une app de conversation, ni un harness d'agents.
 
 ## À quoi s'attendre
+
+### Trois appareils sur câbles (15 décembre 2026)
+
+MacBook Air M5 16 Go (18 couches, API), MacBook Air M3 24 Go (13 couches, encodeur d'images), iPad Air M4 12 Go (9 couches, tête de sortie). Thunderbolt entre les deux Mac, USB-C vers l'iPad, 0,7 à 1,3 ms par saut.
+
+| Demandes envoyées ensemble | Vitesse au total | Durée de chaque demande (300 tokens) |
+|---|---|---|
+| 1 | 32 tk/s | 9,3 s |
+| 3 | 93 tk/s | 9,6 s |
+| 4 | la quatrième attend son tour | |
+
+- **Au rythme d'un vrai usage** (salves de 14 s, 28 s de repos), trois conversations tiennent 95 tk/s au total. **À fond pendant dix minutes**, elles tombent à 56 : la limite est la chaleur de trois appareils sans ventilateur.
+- **Ce qui reste au propriétaire** pendant une salve : 87 % du CPU et 23 % de la mémoire sur le M5, 91 % et 60 % sur le M3.
+- **Consommation** de l'ensemble, lue sur le chargeur : 26 W au repos, 27 à 54 W en service.
+- **Deux images** (2 200 tokens) sont encodées en 5 à 6 s sur le M3 et reviennent au M5 en quelques centièmes de seconde.
+
+Ce découpage à trois et le relais entre le M3 et l'iPad ont été réglés à la main, par des commandes de développement ; l'app ne les choisit pas encore seule.
+
+### L'épreuve réelle : des agents de code
+
+Trois agents [opencode](https://opencode.ai) branchés sur l'API ont écrit ensemble un pommier en Three.js, en six passes. C'est ce qui a fait trouver les défauts que les benchmarks ne montraient pas (tool calls perdus, contexte relu à chaque tour, même début de prompt lu trois fois). Le récit, les chiffres de chaque passe et l'arbre : [page du projet](https://pierreclr.github.io/pommier/fr/) ; le code des agents : [`docs/demo/apple-tree/`](docs/demo/apple-tree/src) ; le détail des mesures : [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md).
+
+### Mesures antérieures (8 au 10 décembre, une seule conversation)
+
+Ces mesures datent d'avant le service de plusieurs conversations à la fois : une seule demande tournait, sans parallélisme, et plusieurs liaisons passaient par le Wi-Fi. Elles restent ici pour mémoire ; les chiffres à retenir sont ceux du 15 décembre ci-dessus, sur câbles.
 
 Mesures sur de vrais appareils avec Qwen 4 35B-A3B, 4 bits, 40 couches. Vitesse de génération à chaud ; la lecture de la question est bien plus rapide (environ 167 tk/s sur la paire Mac et iPad).
 
@@ -78,7 +106,7 @@ Trois leçons de ces essais, toutes dans le code désormais : un appareil qui re
 
 Tous les chiffres, appareil par appareil, avec la méthode pour ajouter les vôtres : [`docs/measurements/`](docs/measurements/README.md) (en anglais).
 
-**Les liaisons rapides ne sont pas encore testées.** Le seul câble mesuré est un câble USB-C ordinaire entre un Mac et un iPad. Ni Thunderbolt entre deux Mac, ni Ethernet sur un commutateur n'ont été essayés : c'est pourtant là que l'approche devrait donner le meilleur d'elle-même.
+**Les liaisons rapides ne sont mesurées qu'en partie.** Un câble Thunderbolt entre deux Mac donne 0,7 ms par saut, un câble USB-C ordinaire vers un iPad environ 1 ms. L'Ethernet sur un commutateur n'a pas été essayé.
 
 **Le réseau est la partie à améliorer.** Pommier fonctionne d'emblée sans câble : les appareils se trouvent et se parlent en direct, sans borne Wi-Fi. Ce saut sans fil coûte aujourd'hui 17 à 27 ms par token, contre environ 1 ms par câble : une paire sans fil tourne donc à peu près aux deux tiers de la vitesse d'une paire câblée. Pour les meilleures performances aujourd'hui, reliez les appareils directement (USB-C ou Thunderbolt) ou placez-les sur un réseau filaire rapide. Un transport sans fil plus rapide est le premier point de la feuille de route ; la v0.1 ne s'y attaque pas.
 
@@ -115,7 +143,7 @@ Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque 
 |---|---|---|---|
 | Qwen 4 35B-A3B | 4 bits | environ 20 Go, plus 11,5 Go sur disque | Mesuré sur deux et trois appareils |
 
-**Un seul modèle, exprès.** La v0.1 ne prend en charge que ce modèle, pour n'avoir qu'une chose à maintenir en état de marche. Si l'approche tient pour lui, elle peut tenir pour d'autres. La lecture d'images fonctionne : l'appareil en tête de chaîne encode l'image (0,9 Go de mémoire en plus chez lui, environ 1 Go de plus pendant l'encodage) et le reste de la chaîne ne change pas. Une image de 640×480 coûte 300 tokens de question, une capture d'écran en Full HD environ 1 200. Sur un Mac de 16 Go qui héberge 23 couches, c'est à la limite : une image de 300 tokens est passée, une de 1 000 a manqué de mémoire ; donnez moins de couches à cet appareil quand vous utilisez des images.
+**Un seul modèle, exprès.** La v0.1 ne prend en charge que ce modèle, pour n'avoir qu'une chose à maintenir en état de marche. Si l'approche tient pour lui, elle peut tenir pour d'autres. La lecture d'images fonctionne : l'appareil en tête de chaîne encode l'image (0,9 Go de mémoire en plus chez lui, environ 1 Go de plus pendant l'encodage) et le reste de la chaîne ne change pas. Une image de 640×480 coûte 300 tokens de question, une capture d'écran en Full HD environ 1 200. Sur un Mac de 16 Go qui héberge 23 couches, c'est à la limite : une image de 300 tokens est passée, une de 1 000 a manqué de mémoire ; donnez moins de couches à cet appareil quand vous utilisez des images. Depuis le 15 décembre, l'encodeur peut aussi être hébergé par un autre appareil du parc.
 
 Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une à une. Les modèles MoE (mixture of experts) dont les tables restent sur disque s'y prêtent le mieux, car peu de mémoire est sollicitée par token.
 
@@ -134,13 +162,19 @@ Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une
 | `App/` | L'app Mac, l'app iPad et un outil en ligne de commande | Fonctionne |
 | `Design/` | Icône et langage visuel | Icône faite |
 | `scripts/` | Fabrique l'image disque pour Mac ; page de discussion pour essayer un parc (`scripts/chat/`) | |
-| `docs/` | Documentation de référence, schémas, et études datées dans `docs/research/` (en anglais). Point d'entrée : [`docs/README.md`](docs/README.md) | |
+| `docs/` | La [page du projet](https://pierreclr.github.io/pommier/fr/) (`docs/index.html`, `docs/fr/`), l'arbre écrit par les agents (`docs/demo/`), la documentation de référence, les schémas, et les études datées dans `docs/research/`. Point d'entrée : [`docs/README.md`](docs/README.md) | |
+
+Les essais sur d'autres modèles (un étage pour un modèle de voix, des blocs d'un modèle d'image, une page de test) sont sur la branche [`prototypes`](https://github.com/pierreclr/pommier/tree/prototypes), hors de `main`.
 
 ## Limites connues
 
 - **Pas de chiffrement pour l'instant.** Un appareil ne rejoint le parc qu'après qu'on a accepté son « toc toc », mais les appareils se parlent ensuite en clair sur le réseau local, et l'identité d'un appareil est déclarée, pas prouvée. Les liaisons chiffrées et authentifiées par les outils du système d'Apple sont sur la feuille de route. D'ici là, à n'utiliser que sur un réseau de confiance.
 - **Les liaisons sans fil sont lentes et irrégulières.** Chaque saut sans fil ajoute 17 à 27 ms par token, surtout à cause de pointes de latence. Le montage le plus propre est filaire : tous les appareils en Ethernet sur un commutateur, ou en Thunderbolt entre Mac. Quelques Mac de bureau sur le commutateur d'une entreprise devraient rendre le coût du réseau négligeable (environ 1 ms par saut mesuré en USB-C ; Ethernet et Thunderbolt ne sont pas encore mesurés). Le gigabit suffit pour la génération ; un lien plus rapide ne sert qu'à la lecture de très longues questions, où environ 16 Ko par token de la question traversent chaque saut.
-- **Une demande à la fois.** Le token suivant est tiré au hasard parmi les plus probables (température 0,7, top-p 0,8, top-k 20, sauf si la demande fixe `temperature`, `top_p`, `top_k`, `presence_penalty` ou `seed`) : la même question ne reçoit donc pas toujours la même réponse ; `temperature: 0` ou un `seed` la rend reproductible.
+- **Une conversation en cours par appareil.** Les demandes en plus attendent leur tour. Le token suivant est tiré au hasard parmi les plus probables (température 0,7, top-p 0,8, top-k 20, sauf si la demande fixe `temperature`, `top_p`, `top_k`, `presence_penalty` ou `seed`) : la même question ne reçoit donc pas toujours la même réponse ; `temperature: 0` ou un `seed` la rend reproductible.
+- **La vitesse tenue est fixée par la chaleur.** Dix minutes à fond coûtent un tiers du débit à trois conversations.
+- **Le découpage à trois appareils avec relais se règle par des commandes de développement**, pas encore par l'app.
+- **Un agent relit parfois une partie de sa conversation** au lieu de reprendre où elle s'était arrêtée : environ un appel sur quatre lors du dernier essai, 7 à 19 s perdues à chaque fois. Cause non trouvée.
+- **La qualité des poids en 4 bits** par rapport au modèle en pleine précision n'a pas été mesurée ici.
 - **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de tokens.
 - **La première demande après le chargement paie une mise en route** de plusieurs secondes sur le premier appareil.
 - **Un appareil à court de mémoire cale.** Avec 23 couches sur un Mac de 16 Go, la mémoire libre tombe vers 10 % et une demande après une pause peut attendre plusieurs secondes.

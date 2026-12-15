@@ -4,15 +4,15 @@
 
 *[Lire en français](README.md)*
 
+**Project page: <https://pierreclr.github.io/pommier/>**: the approach, the measurements, and a 3D apple tree written by coding agents plugged into Pommier.
+
 **Pool the memory of your Apple devices to run a language model that none of them could load alone.**
 
 A 35-billion-parameter model needs about 20 GB of memory. A 16 GB MacBook Air cannot load it. Neither can a 12 GB iPad. Together they can: Pommier cuts the model into slices of layers, gives each device one slice, and passes the computation from device to device for every token.
 
 Pommier (French for *apple tree*) is a proof of concept in support of local, frugal AI: use the hardware you already own, keep your data at home, download nothing you do not need.
 
-> **Status: early prototype, built in a day.** The engine and the numbers below are real and measured. The app works end to end on three devices: discovery, knock at the door, download, serving. Links are not encrypted yet. Do not expose it outside a network you trust.
-
-**Measurements of 15 December 2026.** Three devices on cables (MacBook Air M5 16 GB, MacBook Air M3 24 GB, iPad Air M4 12 GB) serve Qwen4-35B-A3B at 4-bit: 32 tk/s for one conversation, 93 tk/s in all for three conversations at once. The approach and the demonstration are on the project page: <https://pierreclr.github.io/pommier/>. The details of the measurements are in [docs/research/concurrent-serving-2026-12-15.md](docs/research/concurrent-serving-2026-12-15.md) (in French). The tables further down predate these measurements and keep their original conditions.
+> **Status: proof of concept.** The engine and the numbers below are real and measured. The app works end to end on three devices: discovery, knock at the door, download, serving. Links are not encrypted yet. Do not expose it outside a network you trust.
 
 <p align="center">
 <picture>
@@ -21,7 +21,7 @@ Pommier (French for *apple tree*) is a proof of concept in support of local, fru
 </picture>
 </p>
 
-*The app as it runs today, on three devices: a MacBook Air M5, an iPad Air M4 on a cable and a MacBook Air M3 on Wi-Fi. A real capture, 10.6 tokens per second measured on the last answer.*
+*The app as it runs today, on three devices: a MacBook Air M5, an iPad Air M4 on a cable and a MacBook Air M3 on Wi-Fi. A real capture, 10.6 tokens per second measured on the last answer. This capture predates the measurements of 15 December.*
 
 ## Why
 
@@ -51,9 +51,37 @@ That is why v0.1 is deliberately narrow: one model, three kinds of link, known l
 - **Each device downloads only its own slice**, straight from Hugging Face. An iPad hosting 17 of 40 layers fetches 8.7 GB, not 31 GB.
 - **Decides who hosts what.** Placement follows each device's lent memory and its chip's memory bandwidth: faster chips get more layers.
 - **Serves a local OpenAI-compatible API**, so any tool that speaks that format can use your orchard.
+- **Serves several conversations at once**: one in flight per device. With three devices, three people wait as long as one; a fourth request queues instead of slowing the others.
+- **Keeps the context between two requests.** A conversation resumes where it stopped, and two conversations that start with the same text (an agent's tools, for instance) read it only once. The API reports the tokens it did not read again in `usage.prompt_tokens_details.cached_tokens`; `DELETE /v1/contexts` clears the kept contexts.
+- **Reads images**, with an image encoder that can be hosted by another device than the one receiving the request.
 - **Nothing else.** Pommier hosts inference. It is not a chat app, an agent framework or a harness.
 
 ## What to expect
+
+### Three devices on cables (15 December 2026)
+
+MacBook Air M5 16 GB (18 layers, API), MacBook Air M3 24 GB (13 layers, image encoder), iPad Air M4 12 GB (9 layers, output head). Thunderbolt between the two Macs, USB-C to the iPad, 0.7 to 1.3 ms per hop.
+
+| Requests sent together | Speed in all | Each request takes (300 tokens) |
+|---|---|---|
+| 1 | 32 tk/s | 9.3 s |
+| 3 | 93 tk/s | 9.6 s |
+| 4 | the fourth waits its turn | |
+
+- **At the rhythm of real use** (bursts of 14 s, 28 s of rest), three conversations hold 95 tk/s in all. **Flat out for ten minutes**, they fall to 56: the limit is heat in three fanless devices.
+- **What is left for the owner** during a burst: 87 % of the CPU and 23 % of the memory on the M5, 91 % and 60 % on the M3.
+- **Power** for the whole set, read on the charger: 26 W idle, 27 to 54 W while serving.
+- **Two images** (2,200 tokens) are encoded in 5 to 6 s on the M3 and come back to the M5 in a few hundredths of a second.
+
+This three-way split and the relay between the M3 and the iPad were set by hand, with development commands; the app does not choose them on its own yet.
+
+### The real trial: coding agents
+
+Three [opencode](https://opencode.ai) agents plugged into the API wrote a Three.js apple tree together, in six passes. That is what exposed the defects the benchmarks did not show (lost tool calls, a context read again at every turn, the same prompt start read three times). The story, the numbers of each pass and the tree: [project page](https://pierreclr.github.io/pommier/); the agents' code: [`docs/demo/apple-tree/`](docs/demo/apple-tree/src); the measurements in detail: [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md) (in French).
+
+### Earlier measurements (8 to 10 December, one conversation)
+
+These measurements predate serving several conversations at once: a single request ran, with no parallelism, and several links went over Wi-Fi. They are kept for the record; the numbers to remember are those of 15 December above, on cables.
 
 Measured on real devices with Qwen 4 35B-A3B, 4-bit, 40 layers. Generation speed after warm-up; prompt reading is far faster (about 167 tk/s on the Mac and iPad pair).
 
@@ -78,7 +106,7 @@ Three things learnt on the way, all in the code now: a device given more than it
 
 Every figure, device by device, with the method to add your own: [`docs/measurements/`](docs/measurements/README.md).
 
-**Fast links are not tested yet.** The only cable measured is a plain USB-C cable between a Mac and an iPad. Neither Thunderbolt between two Macs nor Ethernet through a switch has been tried, although that is where the approach should be at its best.
+**Fast links are only partly measured.** A Thunderbolt cable between two Macs gives 0.7 ms per hop, a plain USB-C cable to an iPad about 1 ms. Ethernet through a switch has not been tried.
 
 **The network is the part to improve.** Pommier works out of the box without a cable: devices find each other and talk directly, with no access point needed. That wireless hop currently costs 17 to 27 ms per token, against about 1 ms over a cable, so a wireless pair runs at roughly two thirds of the cabled speed. For the best performance today, connect the devices directly (USB-C or Thunderbolt) or put them on a fast wired network. A faster wireless transport is the first item on the roadmap; v0.1 does not attempt it.
 
@@ -115,7 +143,7 @@ The computation uses [MLX](https://github.com/ml-explore/mlx), Apple's array fra
 |---|---|---|---|
 | Qwen 4 35B-A3B | 4-bit | about 20 GB, plus 11.5 GB on disk | Measured on two and three devices |
 
-**One model, on purpose.** v0.1 supports this single checkpoint so that there is one thing to keep working. If the approach holds for it, it can hold for others. Image input works: the device at the head of the chain encodes the image (0.9 GB more memory there, about 1 GB more while encoding) and the rest of the chain is unchanged. A 640×480 image costs 300 prompt tokens, a full-HD screenshot about 1,200. On a 16 GB Mac hosting 23 layers this is at the limit: a 300-token image passed, a 1,000-token one ran out of memory; give that device fewer layers when using images.
+**One model, on purpose.** v0.1 supports this single checkpoint so that there is one thing to keep working. If the approach holds for it, it can hold for others. Image input works: the device at the head of the chain encodes the image (0.9 GB more memory there, about 1 GB more while encoding) and the rest of the chain is unchanged. A 640×480 image costs 300 prompt tokens, a full-HD screenshot about 1,200. On a 16 GB Mac hosting 23 layers this is at the limit: a 300-token image passed, a 1,000-token one ran out of memory; give that device fewer layers when using images. Since 15 December the encoder can also be hosted by another device of the orchard.
 
 Slicing is specific to a model architecture, so models are added one family at a time. Mixture-of-experts models with on-disk lookup tables suit this approach best: little memory is touched per token.
 
@@ -134,13 +162,19 @@ Slicing is specific to a model architecture, so models are added one family at a
 | `App/` | The Mac app, the iPad app and a command-line tool | Works |
 | `Design/` | Icon and visual language | Icon done |
 | `scripts/` | Builds the Mac disk image; chat page to try an orchard (`scripts/chat/`) | |
-| `docs/` | Reference documentation, diagrams, and dated studies in `docs/research/`. Start at [`docs/README.md`](docs/README.md) | |
+| `docs/` | The [project page](https://pierreclr.github.io/pommier/) (`docs/index.html`, `docs/fr/`), the tree the agents wrote (`docs/demo/`), reference documentation, diagrams, and dated studies in `docs/research/`. Start at [`docs/README.md`](docs/README.md) | |
+
+Experiments with other models (a stage for a voice model, blocks of an image model, a test page) live on the [`prototypes`](https://github.com/pierreclr/pommier/tree/prototypes) branch, outside `main`.
 
 ## Known limits
 
 - **No encryption yet.** A device joins only after someone accepts its knock at the door, but devices then talk in plaintext on the local network and a device's identity is claimed, not proven. Encrypted, authenticated links built on Apple's system frameworks are on the roadmap. Until then, use it only on a network you trust.
 - **Wireless links are slow and uneven.** Each wireless hop adds 17 to 27 ms per token, mostly from latency spikes. The cleanest setup is wired: every device on Ethernet through a switch, or Thunderbolt between Macs. A few desktop Macs on an office switch should make the network cost negligible (about 1 ms per hop measured over USB-C; Ethernet and Thunderbolt are not measured yet). Gigabit is enough for generation; faster links only help when reading very long prompts, where about 16 KB per prompt token crosses every hop.
-- **One request at a time.** The next token is drawn at random among the likely ones (temperature 0.7, top-p 0.8, top-k 20 unless the request sets `temperature`, `top_p`, `top_k`, `presence_penalty` or `seed`), so the same question does not always get the same answer; `temperature: 0` or a `seed` makes it repeatable.
+- **One conversation in flight per device.** Extra requests wait their turn. The next token is drawn at random among the likely ones (temperature 0.7, top-p 0.8, top-k 20 unless the request sets `temperature`, `top_p`, `top_k`, `presence_penalty` or `seed`), so the same question does not always get the same answer; `temperature: 0` or a `seed` makes it repeatable.
+- **Sustained speed is set by heat.** Ten minutes flat out cost a third of the throughput with three conversations.
+- **The three-device split with a relay is set with development commands**, not by the app yet.
+- **An agent sometimes reads part of its conversation again** instead of resuming where it stopped: about one call in four in the last trial, 7 to 19 s lost each time. Cause not found.
+- **The quality of the 4-bit weights** against the full-precision model was not measured here.
 - **The model's reasoning mode is off unless asked for** (`reasoning_effort`: `low`, `high` or `xhigh`). It makes answers better on hard questions and much slower: the model can think for thousands of tokens.
 - **The first request after loading pays a warm-up** of several seconds on the first device.
 - **A device short on memory stalls.** With 23 layers on a 16 GB Mac, free memory drops to about 10% and a request after a pause can wait several seconds.
