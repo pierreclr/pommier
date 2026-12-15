@@ -1,0 +1,5 @@
+node_modules/
+docs/main.js
+agent-*.json
+agent-*.err
+health.log

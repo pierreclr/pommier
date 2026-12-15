@@ -85,6 +85,8 @@ This three-way split and the relay between the M3 and the iPad were set by hand,
 
 Three [opencode](https://opencode.ai) agents plugged into the API wrote a Three.js apple tree together, in six passes. That is what exposed the defects the benchmarks did not show (lost tool calls, a context read again at every turn, the same prompt start read three times). The story, the numbers of each pass and the tree: [project page](https://pierreclr.github.io/pommier/); the agents' code: [`docs/demo/apple-tree/`](docs/demo/apple-tree/src); the measurements in detail: [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md) (in French).
 
+To do the same on your own orchard: [`examples/opencode/`](examples/opencode/) holds the configuration file that declares Pommier as an opencode provider, the script that launches three agents, and the project they worked on. Read its warning first: the agents edit files and run commands without asking.
+
 ### Earlier measurements (8 to 10 December, one conversation)
 
 These measurements predate serving several conversations at once: a single request ran, with no parallelism, and several links went over Wi-Fi. They are kept for the record; the numbers to remember are those of 15 December above, on cables.
@@ -182,6 +184,7 @@ Slicing is specific to a model architecture, so models are added one family at a
 | `App/` | The Mac app, the iPad app and a command-line tool | Works |
 | `Design/` | Icon and visual language | Icon done |
 | `scripts/` | Builds the Mac disk image; chat page to try an orchard (`scripts/chat/`) | |
+| `examples/` | [`examples/opencode/`](examples/opencode/): coding agents on an orchard, with the configuration and a worked project | |
 | `docs/` | The [project page](https://pierreclr.github.io/pommier/) (`docs/index.html`, `docs/fr/`), the tree the agents wrote (`docs/demo/`), reference documentation, diagrams, and dated studies in `docs/research/`. Start at [`docs/README.md`](docs/README.md) | |
 
 Experiments with other models (a stage for a voice model, blocks of an image model, a test page) live on the [`prototypes`](https://github.com/pierreclr/pommier/tree/prototypes) branch, outside `main`.

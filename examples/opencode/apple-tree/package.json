@@ -1,0 +1,22 @@
+{
+  "name": "pommier-apple-tree",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check:trunk": "tsc --noEmit && node --experimental-strip-types scripts/smoke.ts trunk",
+    "check:foliage": "tsc --noEmit && node --experimental-strip-types scripts/smoke.ts foliage",
+    "check:main": "tsc --noEmit && npm run build",
+    "check": "tsc --noEmit && node --experimental-strip-types scripts/smoke.ts all && npm run build",
+    "build": "esbuild src/main.ts --bundle --format=esm --outfile=docs/main.js"
+  },
+  "dependencies": {
+    "three": "0.160.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "0.160.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

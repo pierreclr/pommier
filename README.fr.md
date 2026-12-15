@@ -85,6 +85,8 @@ Ce découpage à trois et le relais entre le M3 et l'iPad ont été réglés à 
 
 Trois agents [opencode](https://opencode.ai) branchés sur l'API ont écrit ensemble un pommier en Three.js, en six passes. C'est ce qui a fait trouver les défauts que les benchmarks ne montraient pas (tool calls perdus, contexte relu à chaque tour, même début de prompt lu trois fois). Le récit, les chiffres de chaque passe et l'arbre : [page du projet](https://pierreclr.github.io/pommier/fr/) ; le code des agents : [`docs/demo/apple-tree/`](docs/demo/apple-tree/src) ; le détail des mesures : [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md).
 
+Pour faire la même chose sur votre parc : [`examples/opencode/`](examples/opencode/) (en anglais) contient le fichier de configuration qui déclare Pommier comme fournisseur d'opencode, le script qui lance trois agents, et le projet sur lequel ils ont travaillé. Lisez d'abord son avertissement : les agents modifient des fichiers et lancent des commandes sans demander.
+
 ### Mesures antérieures (8 au 10 décembre, une seule conversation)
 
 Ces mesures datent d'avant le service de plusieurs conversations à la fois : une seule demande tournait, sans parallélisme, et plusieurs liaisons passaient par le Wi-Fi. Elles restent ici pour mémoire ; les chiffres à retenir sont ceux du 15 décembre ci-dessus, sur câbles.
@@ -182,6 +184,7 @@ Le découpage dépend de l'architecture du modèle : les familles s'ajoutent une
 | `App/` | L'app Mac, l'app iPad et un outil en ligne de commande | Fonctionne |
 | `Design/` | Icône et langage visuel | Icône faite |
 | `scripts/` | Fabrique l'image disque pour Mac ; page de discussion pour essayer un parc (`scripts/chat/`) | |
+| `examples/` | [`examples/opencode/`](examples/opencode/) : des agents de code sur un parc, avec la configuration et un projet complet | |
 | `docs/` | La [page du projet](https://pierreclr.github.io/pommier/fr/) (`docs/index.html`, `docs/fr/`), l'arbre écrit par les agents (`docs/demo/`), la documentation de référence, les schémas, et les études datées dans `docs/research/`. Point d'entrée : [`docs/README.md`](docs/README.md) | |
 
 Les essais sur d'autres modèles (un étage pour un modèle de voix, des blocs d'un modèle d'image, une page de test) sont sur la branche [`prototypes`](https://github.com/pierreclr/pommier/tree/prototypes), hors de `main`.
