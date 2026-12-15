@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Pommier – studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 22%, transparent); --soft: color-mix(in srgb, currentColor 7%, transparent); --accent: #c2410c; }
+* { box-sizing: border-box; }
+body { font: 15px/1.5 -apple-system, system-ui, sans-serif; max-width: 1080px; margin: 0 auto; padding: 20px 24px 60px; }
+header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+h1 { font-size: 17px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+#sub { opacity: .6; font-size: 13px; flex: 1; }
+nav { display: flex; gap: 6px; }
+nav button[aria-selected="true"] { background: var(--soft); font-weight: 600; }
+button { font: inherit; font-size: 14px; padding: 4px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+button.small { font-size: 12px; padding: 1px 8px; }
+button:disabled { opacity: .4; cursor: default; }
+section[hidden] { display: none; }
+.columns { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 20px; align-items: start; }
+@media (max-width: 820px) { .columns { grid-template-columns: 1fr; } }
+.panel { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+label { display: block; font-size: 13px; opacity: .85; margin: 8px 0 2px; }
+input, select, textarea { font: inherit; font-size: 14px; width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+textarea { resize: vertical; min-height: 64px; }
+.row { display: flex; gap: 10px; } .row > * { flex: 1; min-width: 0; }
+.actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+.hint { font-size: 12px; opacity: .6; }
+.item { border-top: 1px solid var(--line); padding: 10px 0; }
+.item:first-child { border-top: 0; padding-top: 0; }
+.item .head { display: flex; gap: 8px; align-items: baseline; }
+.item .name { font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item .meta { font: 12px ui-monospace, monospace; opacity: .65; overflow-wrap: anywhere; }
+.item .text { font-size: 13px; margin: 4px 0; overflow-wrap: anywhere; }
+.status { font-size: 12px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); white-space: nowrap; }
+.status.running, .status.queued { border-color: var(--accent); color: var(--accent); }
+.status.failed { border-color: #b91c1c; color: #b91c1c; }
+audio { width: 100%; height: 34px; margin-top: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.card img { width: 100%; border-radius: 6px; display: block; background: var(--soft); aspect-ratio: 1; object-fit: cover; cursor: zoom-in; }
+.card .placeholder { aspect-ratio: 1; border-radius: 6px; background: var(--soft); display: grid; place-items: center; font-size: 13px; opacity: .7; text-align: center; padding: 10px; }
+pre.log { font: 11px ui-monospace, monospace; white-space: pre-wrap; opacity: .7; margin: 6px 0 0; max-height: 120px; overflow: auto; }
+#recording { color: #b91c1c; font-weight: 600; }
+</style>
+<header>
+  <h1>Pommier – studio</h1>
+  <div id="sub">loading…</div>
+  <nav>
+    <button data-tab="voice" aria-selected="true">Voice</button>
+    <button data-tab="image" aria-selected="false">Image</button>
+  </nav>
+</header>
+
+<section id="tab-voice">
+  <div class="columns">
+    <div>
+      <div class="panel">
+        <h2>Voices</h2>
+        <div id="voices"></div>
+        <label for="voice-name">Add a voice: its name</label>
+        <input id="voice-name" placeholder="narrator">
+        <label for="voice-text">What is said in the sample (kept with the voice)</label>
+        <textarea id="voice-text" placeholder="Read 10 to 20 seconds of ordinary speech, in a quiet room."></textarea>
+        <div class="actions">
+          <button id="record">Record</button>
+          <button id="choose">Choose a sound file…</button>
+          <input id="voice-file" type="file" accept="audio/*,.wav,.m4a,.mp3,.flac,.aiff,.caf" hidden>
+          <span id="recording" hidden>recording… <span id="clock">0</span> s</span>
+        </div>
+        <div class="hint" id="voice-hint">A voice is encoded once into a profile; every take can then reuse it.</div>
+      </div>
+    </div>
+    <div>
+      <div class="panel">
+        <h2>New take</h2>
+        <div class="row">
+          <div><label for="v-engine">Model</label><select id="v-engine"></select></div>
+          <div><label for="v-voice">Voice</label><select id="v-voice"></select></div>
+        </div>
+        <div class="row">
+          <div><label for="v-language">Language</label><input id="v-language" value="French"></div>
+          <div><label for="v-temperature">Temperature (empty: the model's advice)</label><input id="v-temperature" type="number" min="0" max="2" step="0.1"></div>
+        </div>
+        <label for="v-instruction">Direction (how it is said; optional)</label>
+        <input id="v-instruction" placeholder="A calm, warm narrator, close to the microphone.">
+        <label for="v-text">Text</label>
+        <textarea id="v-text"></textarea>
+        <div class="actions">
+          <button class="primary" id="v-go">Generate</button>
+          <label style="margin:0;display:flex;gap:6px;align-items:center"><span>Takes</span><input id="v-count" type="number" min="1" max="8" value="1" style="width:64px"></label>
+        </div>
+      </div>
+      <div class="panel"><h2>Takes</h2><div id="voice-takes"></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="tab-image" hidden>
+  <div class="columns">
+    <div>
+      <div class="panel">
+        <h2>Characters</h2>
+        <div id="characters"></div>
+        <label for="c-name">Add a character: its name</label>
+        <input id="c-name" placeholder="Mara">
+        <label for="c-description">What never changes (face, hair, build, age, style of the picture)</label>
+        <textarea id="c-description" placeholder="a woman in her thirties, short auburn hair, grey eyes, a thin scar on the left eyebrow, 35mm film photograph"></textarea>
+        <label for="c-negative">What to avoid (optional)</label>
+        <input id="c-negative">
+        <label for="c-seed">Seed (optional: the same seed keeps the picture close)</label>
+        <input id="c-seed" type="number" min="1">
+        <div class="actions"><button id="c-save">Save the character</button></div>
+        <div class="hint">A character is a description and a seed reused in every prompt. It keeps the look close, not identical: a face that must be exactly the same needs a model trained or guided on reference pictures.</div>
+      </div>
+    </div>
+    <div>
+      <div class="panel">
+        <h2>New picture</h2>
+        <div class="row">
+          <div><label for="i-engine">Model</label><select id="i-engine"></select></div>
+          <div><label for="i-character">Character</label><select id="i-character"></select></div>
+        </div>
+        <label for="i-prompt">Scene</label>
+        <textarea id="i-prompt" placeholder="standing in an apple orchard at dawn, looking at the camera"></textarea>
+        <label for="i-negative">Avoid</label>
+        <input id="i-negative" value="low quality, ugly, unfinished, out of focus, deformed, disfigured, blurry, smudged">
+        <div class="row">
+          <div><label for="i-size">Size</label><select id="i-size"><option>512x512</option><option selected>768x768</option><option>1024x1024</option><option>768x1024</option><option>1024x768</option></select></div>
+          <div><label for="i-steps">Steps</label><input id="i-steps" type="number" min="1" max="60" value="20"></div>
+          <div><label for="i-cfg">Guidance</label><input id="i-cfg" type="number" min="1" max="12" step="0.5" value="4"></div>
+          <div><label for="i-seed">Seed</label><input id="i-seed" type="number" min="1" placeholder="random"></div>
+        </div>
+        <div class="actions">
+          <button class="primary" id="i-go">Generate</button>
+          <label style="margin:0;display:flex;gap:6px;align-items:center"><span>Pictures</span><input id="i-count" type="number" min="1" max="8" value="1" style="width:64px"></label>
+          <span class="hint">With several pictures and no seed, each gets its own.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="panel"><h2>Pictures</h2><div id="image-takes" class="grid"></div></div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = { engines: { voice: [], image: [] }, voices: [], characters: [], takes: [] };
+const element = (tag, attributes = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key === 'class') node.className = value; else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(key, value);
+  }
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+};
+const api = async (method, path, body, raw) => {
+  const response = await fetch(path, { method, body: raw ? body : body ? JSON.stringify(body) : undefined });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+};
+const options = (select, items, first) => {
+  const kept = select.value;
+  select.replaceChildren(...(first ? [element('option', { value: '' }, first)] : []),
+    ...items.map(item => element('option', { value: item.id }, item.label || item.name)));
+  if ([...select.options].some(o => o.value === kept)) select.value = kept;
+};
+const badge = item => item.status === 'done' ? null : element('span', { class: 'status ' + item.status },
+  item.status + (item.seconds ? ` ${Math.round(item.seconds)} s` : ''));
+const log = item => item.status === 'done' || !(item.log || []).length ? null
+  : element('pre', { class: 'log' }, (item.status === 'failed' ? item.log : item.log.slice(-2)).join('\n'));
+const remove = (folder, id) => element('button', { class: 'small', title: 'Delete',
+  onclick: async () => { await api('DELETE', `/api/${folder}/${id}`); refresh(); } }, 'Delete');
+const nameOf = (list, id) => (list.find(item => item.id === id) || {}).name;
+
+// A rendered list is only rebuilt when its content changed, so a sound that plays is not cut.
+const rendered = {};
+const render = (id, items, build, empty) => {
+  const key = JSON.stringify(items);
+  if (rendered[id] === key) return;
+  rendered[id] = key;
+  $(id).replaceChildren(...(items.length ? items.map(build) : [element('div', { class: 'hint' }, empty)]));
+};
+
+function draw() {
+  $('sub').textContent = `files in ${state.data}`;
+  options($('v-engine'), state.engines.voice);
+  options($('i-engine'), state.engines.image);
+  options($('v-voice'), state.voices.filter(v => v.status === 'done'), 'no reference (voice from the direction)');
+  options($('i-character'), state.characters, 'none');
+
+  render('voices', state.voices, voice => element('div', { class: 'item' },
+    element('div', { class: 'head' }, element('span', { class: 'name' }, voice.name), badge(voice), remove('voices', voice.id)),
+    voice.text ? element('div', { class: 'text' }, voice.text) : null,
+    voice.file ? element('audio', { controls: '', preload: 'none', src: '/files/' + voice.file }) : null,
+    log(voice)), 'No voice yet.');
+
+  render('voice-takes', state.takes.filter(t => t.kind === 'voice'), take => element('div', { class: 'item' },
+    element('div', { class: 'head' },
+      element('span', { class: 'name' }, take.text),
+      badge(take),
+      element('button', { class: 'small', onclick: () => reuseVoice(take) }, 'Reuse'),
+      remove('takes', take.id)),
+    element('div', { class: 'meta' }, [
+      nameOf(state.voices, take.voice) ? 'voice ' + nameOf(state.voices, take.voice) : 'no reference',
+      take.engine, take.language, take.temperature ? 'temperature ' + take.temperature : null,
+      take.status === 'done' ? `${take.seconds} s` : null].filter(Boolean).join(' · ')),
+    take.instruction ? element('div', { class: 'text hint' }, take.instruction) : null,
+    take.status === 'done' ? element('audio', { controls: '', preload: 'none', src: '/files/' + take.file }) : null,
+    log(take)), 'No take yet.');
+
+  render('characters', state.characters, character => element('div', { class: 'item' },
+    element('div', { class: 'head' }, element('span', { class: 'name' }, character.name),
+      element('button', { class: 'small', onclick: () => editCharacter(character) }, 'Edit'), remove('characters', character.id)),
+    element('div', { class: 'text' }, character.description),
+    element('div', { class: 'meta' }, [character.seed ? 'seed ' + character.seed : null,
+      character.negative ? 'avoid: ' + character.negative : null].filter(Boolean).join(' · '))), 'No character yet.');
+
+  render('image-takes', state.takes.filter(t => t.kind === 'image'), take => element('div', { class: 'card' },
+    take.status === 'done'
+      ? element('img', { src: '/files/' + take.file, loading: 'lazy', alt: take.prompt, onclick: () => window.open('/files/' + take.file) })
+      : element('div', { class: 'placeholder' }, take.status + (take.seconds ? ` · ${Math.round(take.seconds)} s` : ''),
+          element('br'), (take.log || []).slice(-1)[0] || ''),
+    element('div', { class: 'text' }, take.scene || take.prompt),
+    element('div', { class: 'meta' }, [nameOf(state.characters, take.character), 'seed ' + take.seed, take.size,
+      take.steps + ' steps', 'guidance ' + take.cfg, take.status === 'done' ? `${Math.round(take.seconds)} s` : null].filter(Boolean).join(' · ')),
+    element('div', { class: 'actions', style: 'margin-top:6px' },
+      element('button', { class: 'small', onclick: () => reuseImage(take) }, 'Reuse'), remove('takes', take.id)),
+    take.status === 'failed' ? log(take) : null), 'No picture yet.');
+}
+
+async function refresh() {
+  try { state = await api('GET', '/api/state'); draw(); } catch (error) { $('sub').textContent = 'studio unreachable: ' + error.message; }
+}
+setInterval(refresh, 2000);
+refresh();
+
+for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => {
+  for (const other of document.querySelectorAll('nav button')) other.setAttribute('aria-selected', other === button);
+  for (const tab of ['voice', 'image']) $('tab-' + tab).hidden = tab !== button.dataset.tab;
+});
+
+// Voices: a file, or the microphone recorded as plain WAV (the same in every browser).
+async function addVoice(bytes, extension) {
+  const name = $('voice-name').value.trim() || 'voice';
+  const query = new URLSearchParams({ name, text: $('voice-text').value.trim(), ext: extension, engine: $('v-engine').value });
+  try {
+    await api('POST', '/api/voices?' + query, bytes, true);
+    $('voice-name').value = '';
+    $('voice-hint').textContent = 'Voice added: its profile is being encoded.';
+  } catch (error) { $('voice-hint').textContent = error.message; }
+  refresh();
+}
+$('choose').addEventListener('click', () => $('voice-file').click());
+$('voice-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  if (file) await addVoice(await file.arrayBuffer(), (file.name.split('.').pop() || 'wav').toLowerCase());
+  event.target.value = '';
+});
+let recorder = null;
+$('record').addEventListener('click', async () => {
+  if (recorder) return stopRecording();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch (error) { $('voice-hint').textContent = 'The microphone is not available: ' + error.message; return; }
+  const context = new AudioContext();
+  const source = context.createMediaStreamSource(stream);
+  const node = context.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  node.onaudioprocess = event => chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+  source.connect(node); node.connect(context.destination);
+  const started = Date.now();
+  const timer = setInterval(() => $('clock').textContent = Math.round((Date.now() - started) / 1000), 250);
+  recorder = { stream, context, node, source, chunks, timer };
+  $('record').textContent = 'Stop'; $('recording').hidden = false;
+});
+async function stopRecording() {
+  const { stream, context, node, source, chunks, timer } = recorder;
+  recorder = null; clearInterval(timer);
+  source.disconnect(); node.disconnect(); stream.getTracks().forEach(track => track.stop());
+  $('record').textContent = 'Record'; $('recording').hidden = true;
+  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + length * 2));
+  const text = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + length * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, context.sampleRate, true);
+  view.setUint32(28, context.sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, 'data'); view.setUint32(40, length * 2, true);
+  let offset = 44;
+  for (const chunk of chunks) for (const sample of chunk) {
+    view.setInt16(offset, Math.max(-1, Math.min(1, sample)) * 32767, true); offset += 2;
+  }
+  await context.close();
+  await addVoice(view.buffer, 'wav');
+}
+
+// Takes.
+$('v-go').addEventListener('click', async () => {
+  const text = $('v-text').value.trim();
+  if (!text) return $('v-text').focus();
+  for (let i = 0; i < Math.max(1, +$('v-count').value || 1); i++) await api('POST', '/api/takes', {
+    kind: 'voice', label: text.slice(0, 30), engine: $('v-engine').value, voice: $('v-voice').value, text,
+    language: $('v-language').value.trim(), instruction: $('v-instruction').value.trim(), temperature: $('v-temperature').value,
+  });
+  refresh();
+});
+function reuseVoice(take) {
+  $('v-text').value = take.text; $('v-instruction').value = take.instruction || ''; $('v-language').value = take.language || 'French';
+  $('v-temperature').value = take.temperature || ''; $('v-voice').value = take.voice || ''; $('v-engine').value = take.engine || $('v-engine').value;
+  scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+$('c-save').addEventListener('click', async () => {
+  const name = $('c-name').value.trim();
+  if (!name || !$('c-description').value.trim()) return $('c-name').focus();
+  await api('POST', '/api/characters', { id: $('c-save').dataset.id || undefined, name,
+    description: $('c-description').value.trim(), negative: $('c-negative').value.trim(), seed: +$('c-seed').value || null });
+  delete $('c-save').dataset.id;
+  for (const id of ['c-name', 'c-description', 'c-negative', 'c-seed']) $(id).value = '';
+  refresh();
+});
+function editCharacter(character) {
+  $('c-save').dataset.id = character.id;
+  $('c-name').value = character.name; $('c-description').value = character.description;
+  $('c-negative').value = character.negative || ''; $('c-seed').value = character.seed || '';
+}
+$('i-go').addEventListener('click', async () => {
+  const scene = $('i-prompt').value.trim();
+  const character = state.characters.find(c => c.id === $('i-character').value);
+  if (!scene && !character) return $('i-prompt').focus();
+  const negative = [$('i-negative').value.trim(), character && character.negative].filter(Boolean).join(', ');
+  const count = Math.max(1, +$('i-count').value || 1);
+  for (let i = 0; i < count; i++) await api('POST', '/api/takes', {
+    kind: 'image', label: (character ? character.name + ' ' : '') + scene.slice(0, 24), engine: $('i-engine').value,
+    character: character ? character.id : '', scene, prompt: [character && character.description, scene].filter(Boolean).join(', '),
+    negative, size: $('i-size').value, steps: +$('i-steps').value, cfg: +$('i-cfg').value,
+    // One picture: the seed typed, else the character's. Several: only the first keeps it.
+    seed: i === 0 ? (+$('i-seed').value || (character && character.seed) || null) : null,
+  });
+  refresh();
+});
+function reuseImage(take) {
+  $('i-prompt').value = take.scene || take.prompt; $('i-character').value = take.character || '';
+  $('i-size').value = take.size; $('i-steps').value = take.steps; $('i-cfg').value = take.cfg; $('i-seed').value = take.seed;
+  $('i-engine').value = take.engine || $('i-engine').value;
+  scrollTo({ top: 0, behavior: 'smooth' });
+}
+</script>
+</html>

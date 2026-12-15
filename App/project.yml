@@ -87,6 +87,7 @@ targets:
         NSBonjourServices:
           - _pommier._tcp
           - _pommier-ctl._tcp
+          - _pommier-dense._tcp
   # Pommier for macOS: one window, the orchard page, the live controller. Hardened runtime.
   # The disk image build is not sandboxed. The Mac App Store build is: scripts/archive-app-store.sh
   # passes ENABLE_APP_SANDBOX=YES and Mac/Pommier-AppStore.entitlements.

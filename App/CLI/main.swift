@@ -42,6 +42,12 @@ let usage = """
           stage: feature shapes, one pass versus chunks, and the logits after the stage
           against the library's own multimodal prompt path.
 
+      pommier dense --model <dir> (--layers | --single-blocks) <first>..<last> --token <secret>
+                    [--port N]
+          DEVELOPMENT. Serve layers of a dense Qwen3 backbone (MOSS-TTS): hidden state in,
+          hidden state out, over plain TCP. For a cabled link between your own devices.
+          --single-blocks serves single-stream blocks of a FLUX-family image model (Chroma).
+
       pommier tokenize --model <dir> --text "…" [--chat]
           Show the token ids of a text (--chat: wrapped in the single-message chat prompt).
 
@@ -93,6 +99,7 @@ do {
     var arguments = try Arguments(commandLine, flags: knownFlags)
     switch command {
     case "node": try await NodeCommand.run(&arguments)
+    case "dense": try await DenseCommand.run(&arguments)
     case "bench":
         // pommier bench [--seconds N] [--only cpu|gpu]: N seconds of sustained GPU work after the short measures.
         let seconds = try arguments.int("seconds", default: 60)

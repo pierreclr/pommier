@@ -22,6 +22,32 @@ func runUntilInterrupted(cleanup: @escaping @Sendable () async -> Void) async ->
     while true { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
 }
 
+/// DEVELOPMENT: serve a dense stage (hidden state in, hidden state out). See `DenseService`.
+enum DenseCommand {
+    static func run(_ a: inout Arguments) async throws {
+        let directory = URL(fileURLWithPath: try a.required("model"))
+        let flux = a.string("single-blocks")
+        let range = try layers(try flux ?? a.required("layers"))
+        let port = try a.int("port", default: 7448)
+        let token = try a.required("token")
+        try a.checkAllUsed()
+        let service = DenseService(token: token) { stamped($0) }
+        do {
+            if flux != nil {
+                try await service.startFlux(
+                    directory: directory, first: range.lowerBound, last: range.upperBound, port: UInt16(port))
+            } else {
+                try await service.start(
+                    directory: directory, first: range.lowerBound, last: range.upperBound, port: UInt16(port))
+            }
+        } catch {
+            stamped("error: \(error)")
+            exit(1)
+        }
+        await runUntilInterrupted { await service.stop() }
+    }
+}
+
 enum NodeCommand {
     static func run(_ a: inout Arguments) async throws {
         let model = try modelDescriptor(try a.required("model"))

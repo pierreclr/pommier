@@ -30,6 +30,7 @@
 	<array>
 		<string>_pommier._tcp</string>
 		<string>_pommier-ctl._tcp</string>
+		<string>_pommier-dense._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pommier connects this device to your other devices so they can run a language model together.</string>

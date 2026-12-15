@@ -63,12 +63,15 @@ final class PommierAppModel {
 ///     bench [seconds] | relay [folder] | heat <model> [<experts> <tokens> | <GFLOP>g] [seconds]
 ///     chunkrelay <model> [rounds]
 ///     pair [slots] [seconds] [answer tokens] [window seconds] | head 1|0|auto
+///     dense <folder> <first> <last> <token> [port] | flux <folder> <first> <last> <token> [port] | dense-stop
 @MainActor
 final class DevTools {
     weak var model: PommierAppModel?
     private var timer: Timer?
     private let intents: URL
     private let state: URL
+    /// The dense stage served for development (`dense` intent).
+    private var dense: DenseService?
 
     init(model: PommierAppModel) {
         self.model = model
@@ -183,7 +186,7 @@ final class DevTools {
             #if os(iOS)
                 UIApplication.shared.isIdleTimerDisabled = true
             #endif
-            log.write("DEV: device " + DeviceFacts.describe())
+            log.write("DEV: device " + DenseService.deviceFacts())
             #if os(iOS)
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 log.write("DEV: battery state \(UIDevice.current.batteryState.rawValue) (1 unplugged, 2 charging, 3 full) level \(UIDevice.current.batteryLevel)")
@@ -199,7 +202,7 @@ final class DevTools {
             #if os(iOS)
                 UIApplication.shared.isIdleTimerDisabled = true
             #endif
-            log.write("DEV: device " + DeviceFacts.describe())
+            log.write("DEV: device " + DenseService.deviceFacts())
             let thread = Thread { HardwareBench.relay(coreML: models) { log.write($0) } }
             thread.stackSize = 16 << 20
             thread.start()
@@ -241,7 +244,7 @@ final class DevTools {
             #if os(iOS)
                 UIApplication.shared.isIdleTimerDisabled = true
             #endif
-            log.write("DEV: device " + DeviceFacts.describe())
+            log.write("DEV: device " + DenseService.deviceFacts())
             let thread = Thread { HardwareBench.chunkRelay(model: url, rounds: rounds) { log.write($0) } }
             thread.stackSize = 16 << 20
             thread.start()
@@ -272,6 +275,40 @@ final class DevTools {
             controller.devInterleave(
                 slots: numbers.count > 0 ? Int(numbers[0]) : 2, seconds: numbers.count > 1 ? numbers[1] : 60,
                 answerTokens: numbers.count > 2 ? Int(numbers[2]) : 400, windowSeconds: numbers.count > 3 ? numbers[3] : 30)
+        case "dense", "flux":
+            // dense|flux <folder in the data directory> <first> <last> <token> [port]
+            let image = verb == "flux"
+            let numbers = words.dropFirst(2).prefix(2).compactMap { Int($0) }
+            guard let argument, numbers.count == 2, words.count >= 5 else {
+                return model.log.write("DEV: dense <folder> <first> <last> <token> [port]")
+            }
+            let log = model.log
+            let directory = model.configuration.dataDirectory.appendingPathComponent(argument, isDirectory: true)
+            let port = words.count > 5 ? UInt16(words[5]) ?? 7448 : 7448
+            let service = DenseService(token: words[4]) { log.write($0) }
+            let previous = dense
+            dense = service
+            #if os(iOS)
+                UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+            log.write("DEV: addresses " + Self.addresses().joined(separator: " "))
+            log.write("DEV: device " + DenseService.deviceFacts())
+            Task {
+                await previous?.stop()
+                do {
+                    if image {
+                        try await service.startFlux(directory: directory, first: numbers[0], last: numbers[1], port: port)
+                    } else {
+                        try await service.start(directory: directory, first: numbers[0], last: numbers[1], port: port)
+                    }
+                } catch {
+                    log.write("DEV: dense failed: \(error)")
+                }
+            }
+        case "dense-stop":
+            let previous = dense
+            dense = nil
+            Task { await previous?.stop() }
         case "quit":
             Task {
                 await model.shutdown()
@@ -292,6 +329,28 @@ final class DevTools {
         encoder.dateEncodingStrategy = .iso8601
         let value = State(snapshot: model.controller.snapshot, plan: model.controller.currentPlan, residentBytes: Self.residentBytes())
         if let data = try? encoder.encode(value) { try? data.write(to: state, options: .atomic) }
+    }
+
+    /// This device's addresses, one per interface: "en2=fe80::1%en2".
+    static func addresses() -> [String] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        var found: [String] = []
+        var cursor = list
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            guard let address = entry.pointee.ifa_addr,
+                [AF_INET, AF_INET6].contains(Int32(address.pointee.sa_family)),
+                entry.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0
+            else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let length = socklen_t(address.pointee.sa_len)
+            if getnameinfo(address, length, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                found.append(String(cString: entry.pointee.ifa_name) + "=" + String(cString: host))
+            }
+        }
+        return found
     }
 
     /// Physical footprint of this process (what Activity Monitor calls Memory).
