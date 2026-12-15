@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<title>Les trois unités de calcul d'une puce Apple, et ce que Pommier met sur chacune</title>
+<rect width="1080" height="560" fill="#fff"/>
+
+<text x="540" y="40" text-anchor="middle" font-size="20" font-weight="700">Une puce Apple : trois unités de calcul, une seule mémoire</text>
+
+<!-- chip frame -->
+<rect x="40" y="64" width="1000" height="456" rx="18" fill="none" stroke="#000" stroke-width="3"/>
+
+<!-- units -->
+<g stroke="#000" stroke-width="2.5">
+<rect x="72" y="96" width="290" height="62" rx="8" fill="#fff"/>
+<rect x="395" y="96" width="290" height="62" rx="8" fill="#000"/>
+<rect x="718" y="96" width="290" height="62" rx="8" fill="#fff"/>
+</g>
+<g text-anchor="middle" font-weight="700" font-size="19">
+<text x="217" y="124">CPU</text>
+<text x="540" y="124" fill="#fff">GPU</text>
+<text x="863" y="124">Neural Engine</text>
+</g>
+<g text-anchor="middle" font-size="13">
+<text x="217" y="145">généraliste, gère tout ce qui est dynamique</text>
+<text x="540" y="145" fill="#fff">le plus rapide pour un grand modèle</text>
+<text x="863" y="145">formes figées, petits modèles</text>
+</g>
+
+<!-- what Pommier puts there -->
+<g font-size="14">
+<text x="72" y="190" font-weight="700">Dans Pommier</text>
+<text x="72" y="212">L'API locale et le tokenizer.</text>
+<text x="72" y="232">Lit les lignes de la table n-grammes</text>
+<text x="72" y="252">sur le SSD (11 Go jamais chargés).</text>
+<text x="72" y="284" font-weight="700">Mesuré</text>
+<text x="72" y="306">Libre à 87–91 % pendant que trois</text>
+<text x="72" y="326">conversations génèrent.</text>
+
+<text x="395" y="190" font-weight="700">Dans Pommier</text>
+<text x="395" y="212">La tranche de couches du modèle de</text>
+<text x="395" y="232">cet appareil. Sur un seul appareil,</text>
+<text x="395" y="252">l'encodeur d'images (0,9 Go).</text>
+<text x="395" y="284" font-weight="700">Mesuré</text>
+<text x="395" y="306">8 à 10 ms par token et par appareil.</text>
+<text x="395" y="326">La génération est limitée par la vitesse</text>
+<text x="395" y="346">de la mémoire, pas par le calcul.</text>
+
+<text x="718" y="190" font-weight="700">Dans Pommier</text>
+<text x="718" y="212">Libre pendant que le GPU sert.</text>
+<text x="718" y="232">La place d'un petit modèle à part :</text>
+<text x="718" y="252">la transcription de la parole.</text>
+<text x="718" y="284" font-weight="700">Mesuré (7 s d'audio, M5)</text>
+<text x="718" y="306">0,67 s seul, 0,80 à 0,87 s avec</text>
+<text x="718" y="326">le GPU chargé à fond. Sur le GPU :</text>
+<text x="718" y="346">4,4 à 6,5 s, et le GPU perd 45 %.</text>
+</g>
+
+<!-- arrows to memory -->
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs>
+<g stroke="#000" stroke-width="2.5" marker-start="url(#a)" marker-end="url(#a)">
+<line x1="217" y1="360" x2="217" y2="404"/>
+<line x1="540" y1="360" x2="540" y2="404"/>
+<line x1="863" y1="360" x2="863" y2="404"/>
+</g>
+
+<!-- unified memory -->
+<rect x="72" y="408" width="936" height="84" rx="8" fill="#fff" stroke="#000" stroke-width="2.5"/>
+<text x="540" y="436" text-anchor="middle" font-size="17" font-weight="700">Mémoire unifiée, partagée par les trois</text>
+<text x="540" y="458" text-anchor="middle" font-size="14">Le CPU et le GPU lisent la même copie des poids. Le Neural Engine garde la sienne,</text>
+<text x="540" y="478" text-anchor="middle" font-size="14">c'est pourquoi un grand modèle n'y va pas sur un appareil de 12 ou 16 Go.</text>
+
+<text x="540" y="546" text-anchor="middle" font-size="14">La chaleur est partagée aussi : sur l'iPad sans ventilateur, GPU et Neural Engine à fond ensemble ne s'additionnent pas.</text>
+</svg>

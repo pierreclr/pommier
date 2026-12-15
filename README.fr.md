@@ -14,14 +14,9 @@ Pommier est une preuve de concept au service d'une IA locale et frugale : utilis
 
 > **État : preuve de concept.** Le moteur et les chiffres ci-dessous sont réels et mesurés. L'app fonctionne de bout en bout sur trois appareils : découverte, « frapper à la porte », téléchargement, service. Les liaisons ne sont pas encore chiffrées. Ne l'exposez pas hors d'un réseau de confiance.
 
-<p align="center">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
-<img src="docs/assets/app-trio-light.png" width="760" alt="L'app Pommier sur un Mac : l'adresse de l'API locale, trois appareils avec leurs couches et leur mémoire prêtée, et le modèle en service.">
-</picture>
-</p>
+<p align="center"><img src="docs/assets/trio-architecture.fr.svg" width="860" alt="Schéma : un MacBook Air M5 au centre porte les couches 1 à 18, l'API locale et la table n-grammes ; il est relié par câble à un MacBook Air M3 qui porte les couches 19 à 31 et l'encodeur d'images, et à un iPad Air M4 qui porte les couches 32 à 40 et la tête de sortie. Une frise montre un seul appareil occupé à la fois avec une conversation, les trois occupés avec trois."></p>
 
-*L'app telle qu'elle tourne aujourd'hui, sur trois appareils : un MacBook Air M5, un iPad Air M4 relié par câble et un MacBook Air M3 en Wi-Fi. Capture réelle, 10,6 tokens par seconde mesurés sur la dernière réponse. Capture antérieure aux mesures du 15 décembre.*
+*Trois appareils d'entrée de gamme sur câbles, le 15 décembre 2026 : ce que porte chacun, et pourquoi trois conversations ne coûtent presque rien de plus qu'une.*
 
 ## Pourquoi
 
@@ -30,6 +25,8 @@ Nos appareils personnels embarquent des puces remarquables qui restent au repos 
 Dans le même temps, des modèles ouverts de taille modeste suffisent largement aux tâches modestes : tri de documents, brouillons de réponses, secrétariat. Ces tâches partent pourtant chaque jour vers des modèles de pointe hébergés sur des grappes immenses, dont elles n'ont pas besoin.
 
 Pommier défend une autre voie, à petite échelle : mettre en commun ce qu'on possède déjà, faire tourner un modèle à la mesure de la tâche, garder ses données chez soi. Le matériel progresse vite, et les modèles qui tiennent sur quelques appareils personnels seront de plus en plus capables. Partager la mémoire entre appareils est une façon de rendre cela frugal.
+
+Le matériel est ici d'entrée de gamme, exprès : le plus petit MacBook Air M5 en vente, un MacBook Air M3 avec plus de mémoire, un iPad Air. Pas de Pro, pas de Max, pas de ventilateur. Un LLM sert de démonstrateur parce que c'est le cas difficile, trop gros pour chacun de ces appareils seul. L'idée est plus large : les modèles plus petits (voix, image, recherche) sont aujourd'hui chargés par chaque app sur chaque appareil, et pourraient être chargés une seule fois, sur la puce qui est libre, et partagés par les appareils alentour.
 
 ### L'idée derrière ce prototype
 
@@ -55,6 +52,15 @@ C'est pourquoi la v0.1 est volontairement étroite : un modèle, trois types de 
 - **Garde le contexte entre deux demandes.** Une conversation reprend là où elle s'était arrêtée, et deux conversations qui commencent par le même texte (les outils d'un agent, par exemple) ne le lisent qu'une fois. L'API annonce les tokens non relus dans `usage.prompt_tokens_details.cached_tokens` ; `DELETE /v1/contexts` efface les contextes gardés.
 - **Lit les images**, avec un encodeur d'images qui peut être hébergé par un autre appareil que celui qui reçoit la demande.
 - **Rien d'autre.** Pommier héberge l'inférence. Ce n'est ni une app de conversation, ni un harness d'agents.
+
+<p align="center">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
+<img src="docs/assets/app-trio-light.png" width="760" alt="L'app Pommier sur un Mac : l'adresse de l'API locale, trois appareils avec leurs couches et leur mémoire prêtée, et le modèle en service.">
+</picture>
+</p>
+
+*L'app sur trois appareils, dans une capture antérieure (M3 en Wi-Fi, une seule conversation, 10,6 tokens par seconde sur la dernière réponse).*
 
 ## À quoi s'attendre
 
@@ -130,13 +136,9 @@ Deux choses fixent la vitesse :
 
 Le calcul repose sur [MLX](https://github.com/ml-explore/mlx), la bibliothèque de calcul d'Apple pour ses puces.
 
-<p align="center"><img src="docs/assets/trio-architecture.svg" width="820" alt="Ce que porte chaque appareil au 15 décembre 2026, et pourquoi trois conversations ne coûtent presque rien de plus qu'une."></p>
-
-*Ce que porte chaque appareil au 15 décembre 2026, et pourquoi trois conversations ne coûtent presque rien de plus qu'une.*
-
 ## Dans chaque puce
 
-<p align="center"><img src="docs/assets/chip-units.svg" width="820" alt="Schéma (légendes en anglais) : une puce Apple réunit un CPU, un GPU et un Neural Engine au-dessus d'une seule mémoire partagée. Pommier fait tourner l'API et la lecture de la table n-grammes sur le CPU, les couches du modèle sur le GPU, et laisse le Neural Engine libre pour un petit modèle à part, comme la transcription de la parole."></p>
+<p align="center"><img src="docs/assets/chip-units.fr.svg" width="820" alt="Schéma : une puce Apple réunit un CPU, un GPU et un Neural Engine au-dessus d'une seule mémoire partagée. Pommier fait tourner l'API et la lecture de la table n-grammes sur le CPU, les couches du modèle sur le GPU, et laisse le Neural Engine libre pour un petit modèle à part, comme la transcription de la parole."></p>
 
 Une puce Apple n'est pas un seul processeur. Elle réunit un CPU, un GPU et un Neural Engine, et les trois travaillent sur la même mémoire. J'ai mesuré ce que chacun sait faire avant de décider qui fait quoi.
 

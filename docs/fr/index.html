@@ -24,6 +24,7 @@
 <h2>Pourquoi</h2>
 <p>Je voulais voir jusqu'où va une IA frugale. Pas avec une plus grosse machine : avec ce qui est déjà sur mon bureau.</p>
 <p>Chaque portable et chaque tablette récents embarquent un GPU et un accélérateur neuronal qui ne font rien pendant des heures. Pourtant, quand on veut de l'IA chez soi ou au travail, on charge le même modèle sur chaque machine, on achète une grosse machine devant laquelle tout le monde fait la queue, ou on envoie tout dans un data center.</p>
+<p>Des modèles ouverts de taille modeste suffisent aux tâches modestes : trier des documents, préparer des réponses. Ces tâches partent pourtant chaque jour vers des modèles de pointe, sur des grappes immenses dont elles n'ont pas besoin.</p>
 <p>Pommier essaie autre chose. Un modèle est découpé en tranches de couches. Chaque appareil ne charge que sa tranche, et le calcul passe d'appareil en appareil par un câble. Rien n'est chargé deux fois, aucune machine n'est mise à terre, rien ne quitte le bureau.</p>
 <p>Le matériel est d'entrée de gamme, exprès : le plus petit MacBook Air M5 en vente, un MacBook Air M3 avec plus de mémoire, un iPad Air. Pas de Pro, pas de Max, pas de ventilateur.</p>
 <p>Un LLM sert de démonstrateur parce que c'est le cas difficile : trop gros pour chacun de ces appareils seul. L'idée est plus large. Les modèles plus petits (voix, image, recherche) sont aujourd'hui chargés par chaque app sur chaque appareil. Ils pourraient être chargés une seule fois, sur la puce qui est libre, et partagés par les appareils alentour. Cette page ne mesure cela qu'en marge ; ce qu'elle prouve, c'est le LLM.</p>
@@ -33,7 +34,7 @@
 <section>
 <h2>Le montage</h2>
 <figure>
-<img src="../assets/trio-architecture.svg" alt="Schéma (légendes en anglais) : un MacBook Air M5 au centre porte les couches 1 à 18, l'API locale et la table n-grammes sur son SSD. Il est relié par câble à un MacBook Air M3 qui porte les couches 19 à 31 et à un iPad Air M4 qui porte les couches 32 à 40 et la tête de sortie. En dessous, une frise montre un seul appareil occupé à la fois avec une conversation, et les trois occupés avec trois conversations.">
+<img src="../assets/trio-architecture.fr.svg" alt="Schéma : un MacBook Air M5 au centre porte les couches 1 à 18, l'API locale et la table n-grammes sur son SSD. Il est relié par câble à un MacBook Air M3 qui porte les couches 19 à 31 et à un iPad Air M4 qui porte les couches 32 à 40 et la tête de sortie. En dessous, une frise montre un seul appareil occupé à la fois avec une conversation, et les trois occupés avec trois conversations.">
 <figcaption>Ce que porte chaque appareil, et pourquoi trois conversations ne coûtent presque rien de plus qu'une : avec une seule conversation, deux appareils sur trois attendent.</figcaption>
 </figure>
 <table>
@@ -50,7 +51,7 @@
 <section>
 <h2>Dans chaque puce</h2>
 <figure>
-<img src="../assets/chip-units.svg" alt="Schéma (légendes en anglais) : une puce Apple réunit un CPU, un GPU et un Neural Engine au-dessus d'une seule mémoire partagée. Pommier fait tourner l'API et la lecture de la table n-grammes sur le CPU, les couches du modèle sur le GPU, et laisse le Neural Engine libre pour un petit modèle à part, comme la transcription de la parole.">
+<img src="../assets/chip-units.fr.svg" alt="Schéma : une puce Apple réunit un CPU, un GPU et un Neural Engine au-dessus d'une seule mémoire partagée. Pommier fait tourner l'API et la lecture de la table n-grammes sur le CPU, les couches du modèle sur le GPU, et laisse le Neural Engine libre pour un petit modèle à part, comme la transcription de la parole.">
 <figcaption>Une puce Apple, c'est trois unités de calcul sur une seule mémoire. Ce que Pommier met sur chacune, et ce qui y a été mesuré.</figcaption>
 </figure>
 <p>Une puce Apple n'est pas un seul processeur. Elle réunit un CPU, un GPU et un Neural Engine, et les trois travaillent sur la même mémoire. J'ai mesuré ce que chacun sait faire avant de décider qui fait quoi.</p>

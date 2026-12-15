@@ -14,14 +14,9 @@ Pommier (French for *apple tree*) is a proof of concept in support of local, fru
 
 > **Status: proof of concept.** The engine and the numbers below are real and measured. The app works end to end on three devices: discovery, knock at the door, download, serving. Links are not encrypted yet. Do not expose it outside a network you trust.
 
-<p align="center">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
-<img src="docs/assets/app-trio-light.png" width="760" alt="The Pommier app on a Mac: the local API address, three devices with their layers and lent memory, and the model being served.">
-</picture>
-</p>
+<p align="center"><img src="docs/assets/trio-architecture.svg" width="860" alt="Diagram: a MacBook Air M5 in the middle holds layers 1 to 18, the local API and the n-gram table; it is cabled to a MacBook Air M3 holding layers 19 to 31 and the image encoder, and to an iPad Air M4 holding layers 32 to 40 and the output head. A timeline shows one device busy at a time with one conversation, all three busy with three."></p>
 
-*The app as it runs today, on three devices: a MacBook Air M5, an iPad Air M4 on a cable and a MacBook Air M3 on Wi-Fi. A real capture, 10.6 tokens per second measured on the last answer. This capture predates the measurements of 15 December.*
+*Three entry-level devices on cables, 15 December 2026: what each one holds, and why three conversations cost almost nothing more than one.*
 
 ## Why
 
@@ -30,6 +25,8 @@ Personal devices carry remarkable chips that sit idle most of the day. A recent 
 Meanwhile, modest open-weight models have become good enough for modest work: sorting documents, drafting replies, secretarial tasks. Those tasks are routinely sent to frontier models running on enormous clusters, which they do not need.
 
 Pommier is a small argument for another path: pool what you already own, run a model sized for the task, keep the data at home. Hardware improves fast, and the models that fit on a few personal devices will keep getting better. Sharing memory between devices is one way to make that frugal.
+
+The hardware here is entry-level on purpose: the smallest MacBook Air M5 on sale, a MacBook Air M3 with more memory, an iPad Air. No Pro, no Max, no fan. A large language model is the demonstrator because it is the hard case, too big for any of these devices alone. The idea is wider: smaller models (speech, images, search) are loaded today by each app on each device, and could be loaded once, on whichever chip is free, and shared by the devices around.
 
 ### The idea beyond this prototype
 
@@ -55,6 +52,15 @@ That is why v0.1 is deliberately narrow: one model, three kinds of link, known l
 - **Keeps the context between two requests.** A conversation resumes where it stopped, and two conversations that start with the same text (an agent's tools, for instance) read it only once. The API reports the tokens it did not read again in `usage.prompt_tokens_details.cached_tokens`; `DELETE /v1/contexts` clears the kept contexts.
 - **Reads images**, with an image encoder that can be hosted by another device than the one receiving the request.
 - **Nothing else.** Pommier hosts inference. It is not a chat app, an agent framework or a harness.
+
+<p align="center">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-trio-dark.png">
+<img src="docs/assets/app-trio-light.png" width="760" alt="The Pommier app on a Mac: the local API address, three devices with their layers and lent memory, and the model being served.">
+</picture>
+</p>
+
+*The app on three devices, in an earlier capture (M3 on Wi-Fi, one conversation, 10.6 tokens per second on the last answer).*
 
 ## What to expect
 
@@ -129,10 +135,6 @@ Two things set the speed:
 - Every device keeps its own part of the conversation cache, so only the new token's state travels.
 
 The computation uses [MLX](https://github.com/ml-explore/mlx), Apple's array framework for Apple silicon.
-
-<p align="center"><img src="docs/assets/trio-architecture.svg" width="820" alt="What each device holds on 15 December 2026, and why three conversations cost almost nothing more than one."></p>
-
-*What each device holds on 15 December 2026, and why three conversations cost almost nothing more than one.*
 
 ## Inside each chip
 
