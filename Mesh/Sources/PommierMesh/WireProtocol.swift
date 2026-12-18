@@ -33,6 +33,11 @@ import PommierCore
 // `error`. The rows travel as the tower produced them, byte for byte, with their number type.
 //   origin → stage 0 → … → the vision host : `encodeImages` (hop by hop, until a stage has the tower)
 //   the vision host → its upstream → … → origin : `encodedImages`
+// EXPERIMENTAL, without a version change (only sent when POMMIER_BATCH_ROWS=1 is set; a peer that
+// does not know them refuses the frame): `forwardRows` carries one new token of each of several
+// conversations in ONE pass, row i continuing slot `slots[i]`; the last stage answers `rowResults`,
+// one candidate list per row, in the same order.
+//   origin → stage 0 → … → last stage : `forwardRows`; last stage → origin : `rowResults`
 //   last stage → origin (return channel): `result` or `lastState`, `resetDone`, `forkDone`, `probeResult`
 //   any stage → its upstream            : `error` (relayed up to the origin)
 //   either way on any link              : `ping` / `pong`
@@ -329,6 +334,11 @@ public enum WireMessage: Hashable, Sendable {
     /// The answer: one entry per image, in order, from `device`, whose tower took
     /// `computeMicroseconds` (preprocessing included).
     case encodedImages(requestID: UInt32, device: DeviceID, images: [EncodedImageRows], computeMicroseconds: UInt64)
+    /// EXPERIMENTAL: one new token of each of several conversations in one pass; row i continues
+    /// slot `slots[i]` with `ids[i]`. `state`: one row per id, `nil` from the origin without layers.
+    case forwardRows(requestID: UInt32, slots: [UInt8], ids: [Int32], state: StageState?, timings: [StageTiming])
+    /// EXPERIMENTAL: the answer to a `forwardRows`, the candidates of each row (best first), in order.
+    case rowResults(requestID: UInt32, rows: [[TokenCandidate]], timings: [StageTiming])
 
     var typeCode: UInt8 {
         switch self {
@@ -348,6 +358,8 @@ public enum WireMessage: Hashable, Sendable {
         case .forkDone: return 14
         case .encodeImages: return 15
         case .encodedImages: return 16
+        case .forwardRows: return 17
+        case .rowResults: return 18
         }
     }
 }
@@ -633,6 +645,30 @@ public enum WireCodec {
                 for size in sizes { w.u32(UInt32(size)) }
                 try encodeState(image.features, into: &w)
             }
+        case .forwardRows(let id, let slots, let ids, let state, let timings):
+            w.u32(id)
+            guard slots.count == ids.count, ids.count <= Int(UInt16.max) else { throw WireError.tooManyItems(ids.count) }
+            w.u16(UInt16(ids.count))
+            for (slot, token) in zip(slots, ids) {
+                w.u8(slot)
+                w.i32(token)
+            }
+            w.u8(state == nil ? 0 : 1)
+            if let state { try encodeState(state, into: &w) }
+            try encodeTimings(timings, into: &w, limits: limits)
+        case .rowResults(let id, let rows, let timings):
+            w.u32(id)
+            try encodeTimings(timings, into: &w, limits: limits)
+            guard rows.count <= Int(UInt16.max) else { throw WireError.tooManyItems(rows.count) }
+            w.u16(UInt16(rows.count))
+            for row in rows {
+                guard row.count <= Int(UInt16.max) else { throw WireError.tooManyItems(row.count) }
+                w.u16(UInt16(row.count))
+                for candidate in row {
+                    w.i32(candidate.id)
+                    w.u32(candidate.logit.bitPattern)
+                }
+            }
         }
     }
 
@@ -740,6 +776,34 @@ public enum WireCodec {
                     gridT: sizes[4], gridH: sizes[5], gridW: sizes[6], features: try decodeState(&r)))
             }
             message = .encodedImages(requestID: id, device: device, images: images, computeMicroseconds: micros)
+        case 17:
+            let id = try r.u32()
+            let n = try r.count(Int(try r.u16()), limit: Int(UInt16.max), minimumItemBytes: 5)
+            var slots: [UInt8] = []
+            var ids: [Int32] = []
+            for _ in 0..<n {
+                slots.append(try r.u8())
+                ids.append(try r.i32())
+            }
+            let flags = try r.u8()
+            guard flags & ~1 == 0 else { throw WireError.invalidValue("forwardRows flags") }
+            let state = flags & 1 != 0 ? try decodeState(&r) : nil
+            message = .forwardRows(requestID: id, slots: slots, ids: ids, state: state, timings: try decodeTimings(&r, limits: limits))
+        case 18:
+            let id = try r.u32()
+            let timings = try decodeTimings(&r, limits: limits)
+            let n = try r.count(Int(try r.u16()), limit: Int(UInt16.max), minimumItemBytes: 2)
+            var rows: [[TokenCandidate]] = []
+            for _ in 0..<n {
+                let count = try r.count(Int(try r.u16()), limit: Int(UInt16.max), minimumItemBytes: 8)
+                var row: [TokenCandidate] = []
+                for _ in 0..<count {
+                    let token = try r.i32()
+                    row.append(TokenCandidate(id: token, logit: Float(bitPattern: try r.u32())))
+                }
+                rows.append(row)
+            }
+            message = .rowResults(requestID: id, rows: rows, timings: timings)
         default:
             throw WireError.unknownMessageType(body[0])
         }

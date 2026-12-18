@@ -260,16 +260,13 @@ public final class EngineStageRunner: StageRunner {
         defer {
             stats.record(tokens: ids.count, microseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
         }
-        // DEVELOPMENT (speculative passes): a leading `Speculation.rewindMarker` asks every stage to take
-        // back the second row of the previous two-row pass before it runs the others.
-        var ids = ids
-        var rewound = false
-        if ids.first == Speculation.rewindMarker {
-            ids.removeFirst()
-            try stage.rewindLastRow()
-            rewound = true
-        }
+        // DEVELOPMENT (speculative passes): markers before the ids ask every stage to take back the
+        // drafts of the previous pass, and say how many of this pass's last rows are drafts.
+        let (rewound, drafts, ids) = Speculation.split(ids)
+        if rewound { try stage.rewindToCheckpoint() }
         guard !ids.isEmpty else { throw RuntimeError.invalidArgument("forward with no token") }
+        // A pass with drafts runs in one chunk, which keeps the checkpoint before them.
+        let checkpoint = drafts > 0 && chunks(ids.count).count == 1 ? ids.count - drafts : nil
         if let positions, positions.count != 3 * ids.count {
             throw RuntimeError.invalidArgument("\(positions.count) positions for \(ids.count) tokens")
         }
@@ -279,7 +276,8 @@ public final class EngineStageRunner: StageRunner {
             if state != nil { throw RuntimeError.invalidArgument("the first stage takes no incoming state") }
             var bytes = Data()
             for range in chunks(ids.count) {
-                bytes.append(try stage.forward(ids: Array(ids[range]), streams: nil, positions: positionRows(range)))
+                bytes.append(try stage.forward(
+                    ids: Array(ids[range]), streams: nil, positions: positionRows(range), checkpointAfter: checkpoint))
             }
             return .state(try outgoing(bytes))
         case .middle:
@@ -288,22 +286,23 @@ public final class EngineStageRunner: StageRunner {
             var bytes = Data()
             for range in chunks(ids.count) {
                 bytes.append(try stage.forward(
-                    ids: Array(ids[range]), streams: rows(incoming, range), positions: positionRows(range)))
+                    ids: Array(ids[range]), streams: rows(incoming, range), positions: positionRows(range),
+                    checkpointAfter: checkpoint))
             }
             return .state(try outgoing(bytes))
         case .last:
             let incoming = try requireState(state, rows: ids.count)
             if stage.drafts, positions == nil {
-                var output = Stage.SpeculativeOutput(rows: [], draft: nil)
+                var output = Stage.SpeculativeOutput(rows: [], drafts: [])
                 for (index, range) in chunks(ids.count).enumerated() {
                     output = try stage.forwardSpeculative(
-                        ids: Array(ids[range]), rewound: rewound && index == 0, streams: rows(incoming, range),
-                        width: incoming.width, dtype: Stage.dtype(code: incoming.dtype.rawValue),
-                        count: TokenSampler.candidateCount)
+                        ids: Array(ids[range]), drafts: checkpoint == nil ? 0 : drafts, rewound: rewound && index == 0,
+                        streams: rows(incoming, range), width: incoming.width,
+                        dtype: Stage.dtype(code: incoming.dtype.rawValue), count: TokenSampler.candidateCount)
                 }
                 return .candidates(Speculation.pack(
                     rows: output.rows.map { row in zip(row.ids, row.logits).map { TokenCandidate(id: $0, logit: $1) } },
-                    draft: output.draft))
+                    drafts: output.drafts))
             }
             var candidates: [TokenCandidate] = []
             // Only the last chunk's candidates matter: they follow the last row.
@@ -318,6 +317,33 @@ public final class EngineStageRunner: StageRunner {
         }
     }
 
+    /// EXPERIMENTAL (POMMIER_BATCH_ROWS=1): one new token of each of several conversations in one
+    /// pass (see `Stage.forwardRows`). A last stage answers the candidates of every row.
+    public func forwardRows(slots: [Int], ids: [Int32], state: StageState?) throws -> StageRowsOutput {
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            stats.record(tokens: ids.count, microseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        }
+        guard !ids.isEmpty, slots.count == ids.count else {
+            throw RuntimeError.invalidArgument("\(ids.count) rows for \(slots.count) slots")
+        }
+        switch role {
+        case .first:
+            if state != nil { throw RuntimeError.invalidArgument("the first stage takes no incoming state") }
+            return .state(try outgoing(try stage.forwardRows(slots: slots, ids: ids, streams: nil)))
+        case .middle:
+            let incoming = try requireState(state, rows: ids.count)
+            stage.setIncomingState(width: incoming.width, dtype: Stage.dtype(code: incoming.dtype.rawValue))
+            return .state(try outgoing(try stage.forwardRows(slots: slots, ids: ids, streams: incoming.bytes)))
+        case .last:
+            let incoming = try requireState(state, rows: ids.count)
+            let rows = try stage.forwardRowsToCandidates(
+                slots: slots, ids: ids, streams: incoming.bytes, width: incoming.width,
+                dtype: Stage.dtype(code: incoming.dtype.rawValue), count: TokenSampler.candidateCount)
+            return .candidates(rows.map { zip($0.ids, $0.logits).map { TokenCandidate(id: $0, logit: $1) } })
+        }
+    }
+
     // The output head at the origin: the last stage returns the streams of its last row, and the
     // origin's stage chooses the candidates. No MTP drafts on this path.
     public func forwardWithoutHead(ids: [Int32], positions: [Int32]?, state: StageState?, slot: Int) throws -> StageOutput {
@@ -327,7 +353,7 @@ public final class EngineStageRunner: StageRunner {
         defer {
             stats.record(tokens: ids.count, microseconds: (DispatchTime.now().uptimeNanoseconds - started) / 1000)
         }
-        guard !ids.isEmpty, ids.first != Speculation.rewindMarker else {
+        guard !ids.isEmpty, !ids.contains(where: { $0 < 0 }) else {
             throw RuntimeError.unsupported("speculative passes with the output head at the origin")
         }
         if let positions, positions.count != 3 * ids.count {
@@ -395,41 +421,57 @@ public enum Chunking {
 }
 
 /// DEVELOPMENT: how a speculative pass travels in today's messages, until the wire protocol has
-/// fields for it. A last stage with the model's MTP head answers with the candidates of each row
-/// and a draft, packed in one candidate list; the origin may then send two rows, and a rewind
-/// marker before the ids of the pass that follows a refused draft.
+/// fields for it. Before the ids of a pass, the origin may put a rewind marker (every stage takes
+/// back the drafts of the previous pass) and a draft count (its last rows are drafts: every stage
+/// keeps a checkpoint before them). A last stage with the model's MTP head answers with the
+/// candidates of the row before the drafts and of each draft, then its drafts for the next pass,
+/// packed in one candidate list.
 public enum Speculation {
     public static let rewindMarker: Int32 = -1
     static let rowMarker: Int32 = -2
     static let draftMarker: Int32 = -3
+    /// `draftCount(k)`: the last `k` rows of the pass are drafts.
+    static let draftCountBase: Int32 = -100
 
-    public static func pack(rows: [[TokenCandidate]], draft: Int32?) -> [TokenCandidate] {
+    public static func draftCount(_ k: Int) -> Int32 { draftCountBase - Int32(k) }
+
+    /// The markers at the start of `ids`, and the ids after them.
+    public static func split(_ ids: [Int32]) -> (rewind: Bool, drafts: Int, ids: [Int32]) {
+        var rewind = false
+        var drafts = 0
+        var index = 0
+        while index < ids.count, ids[index] < 0 {
+            if ids[index] == rewindMarker { rewind = true } else if ids[index] <= draftCountBase { drafts = Int(draftCountBase - ids[index]) }
+            index += 1
+        }
+        return (rewind, drafts, Array(ids[index...]))
+    }
+
+    public static func pack(rows: [[TokenCandidate]], drafts: [Int32]) -> [TokenCandidate] {
         var packed: [TokenCandidate] = []
         for (index, row) in rows.enumerated() {
             if index > 0 { packed.append(TokenCandidate(id: rowMarker, logit: 0)) }
             packed += row
         }
-        if let draft { packed += [TokenCandidate(id: draftMarker, logit: 0), TokenCandidate(id: draft, logit: 0)] }
+        if !drafts.isEmpty {
+            packed.append(TokenCandidate(id: draftMarker, logit: 0))
+            packed += drafts.map { TokenCandidate(id: $0, logit: 0) }
+        }
         return packed
     }
 
-    /// The candidates of each row and the draft; a plain list is one row without a draft.
-    public static func unpack(_ candidates: [TokenCandidate]) -> (rows: [[TokenCandidate]], draft: Int32?) {
+    /// The candidates of each row and the drafts; a plain list is one row without drafts.
+    public static func unpack(_ candidates: [TokenCandidate]) -> (rows: [[TokenCandidate]], drafts: [Int32]) {
         var rows: [[TokenCandidate]] = [[]]
-        var draft: Int32? = nil
-        var index = 0
-        while index < candidates.count {
-            let candidate = candidates[index]
+        for (index, candidate) in candidates.enumerated() {
             if candidate.id == rowMarker {
                 rows.append([])
-            } else if candidate.id == draftMarker, index + 1 < candidates.count {
-                draft = candidates[index + 1].id
-                break
+            } else if candidate.id == draftMarker {
+                return (rows, candidates[(index + 1)...].map(\.id))
             } else {
                 rows[rows.count - 1].append(candidate)
             }
-            index += 1
         }
-        return (rows, draft)
+        return (rows, [])
     }
 }

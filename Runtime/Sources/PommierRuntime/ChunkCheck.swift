@@ -26,6 +26,36 @@ public enum ChunkCheck {
         public var checksum: Double = 0
     }
 
+    /// POMMIER_CHECK_ROWS=1,2,4,…: after reading `prompt`, the time of a decode pass of that many
+    /// rows, without a checkpoint, with one after the first row, and with one before the last row;
+    /// each pass is taken back after it (or the stage reset, without a checkpoint).
+    static func timeRows(stage: Stage, prompt: [Int32], rows: [Int]) throws {
+        let reps = 12
+        func pass(_ n: Int, split: Int?) throws -> Double {
+            let ids = Array(prompt.prefix(n))
+            let started = DispatchTime.now().uptimeNanoseconds
+            _ = try stage.forward(ids: ids, streams: nil, checkpointAfter: split)
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
+            if split != nil { try stage.rewindToCheckpoint() }
+            return ms
+        }
+        for n in rows {
+            var line = "rows \(n):"
+            for (name, split) in [("none", nil), ("after first", 1), ("before last", n - 1)] as [(String, Int?)] {
+                if n == 1 && split != nil { continue }
+                try stage.reset()
+                _ = try stage.forward(ids: prompt, streams: nil)
+                _ = try pass(n, split: split)
+                var times: [Double] = []
+                for _ in 0 ..< reps { times.append(try pass(n, split: split)) }
+                times.sort()
+                line += String(format: "  %@ %.1f ms", name, times[times.count / 2])
+            }
+            print(line)
+        }
+        try stage.reset()
+    }
+
     public static func run(
         model: ModelFiles, layers: Range<Int>, prompt: [Int32], chunkSize: Int, countExperts: Bool = false
     ) async throws -> Result {
@@ -33,9 +63,12 @@ public enum ChunkCheck {
         defer { executor.shutdown() }
         return try await executor.run {
             let stage = try Stage(directory: model.directory, first: layers.lowerBound, last: layers.upperBound)
+            if let spec = ProcessInfo.processInfo.environment["POMMIER_CHECK_ROWS"] {
+                try timeRows(stage: stage, prompt: prompt, rows: spec.split(separator: ",").compactMap { Int($0) })
+            }
             var started = Date()
-            // POMMIER_CHECK_REWIND: compare one row at a time with two-row passes whose second row is
-            // taken back each time (what a refused draft does), instead of one pass with chunks.
+            // POMMIER_CHECK_REWIND=depth: compare one row at a time with passes of one row and `depth`
+            // drafts taken back each time (what refused drafts do), instead of one pass with chunks.
             let rewinding = ProcessInfo.processInfo.environment["POMMIER_CHECK_REWIND"] != nil
             var single = Data()
             if rewinding {
@@ -50,11 +83,14 @@ public enum ChunkCheck {
             started = Date()
             var chunked = Data()
             if rewinding {
+                // Each row runs with the `depth` rows after it as drafts, which are taken back.
+                let depth = max(1, Int(ProcessInfo.processInfo.environment["POMMIER_CHECK_REWIND"] ?? "") ?? 1)
                 for index in prompt.indices {
-                    if index + 1 < prompt.count {
-                        let both = try stage.forward(ids: [prompt[index], prompt[index + 1]], streams: nil)
-                        chunked.append(both.prefix(both.count / 2))
-                        try stage.rewindLastRow()
+                    let end = min(prompt.count, index + 1 + depth)
+                    if end > index + 1 {
+                        let rows = try stage.forward(ids: Array(prompt[index ..< end]), streams: nil, checkpointAfter: 1)
+                        chunked.append(rows.prefix(rows.count / (end - index)))
+                        try stage.rewindToCheckpoint()
                     } else {
                         chunked.append(try stage.forward(ids: [prompt[index]], streams: nil))
                     }

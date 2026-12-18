@@ -166,6 +166,24 @@ final class FakeRunner: StageRunner {
         return try forward(ids: ids, state: state)
     }
 
+    /// One row per conversation, each run as its own one-token pass on its slot.
+    func forwardRows(slots: [Int], ids: [Int32], state: StageState?) throws -> StageRowsOutput {
+        let row = slice.stateWidth * 4
+        var bytes = Data()
+        var candidates: [[TokenCandidate]] = []
+        for (index, (slot, id)) in zip(slots, ids).enumerated() {
+            select(slot)
+            let incoming = state.map { StageState(width: $0.width, dtype: $0.dtype, bytes: Data($0.bytes[(index * row)..<((index + 1) * row)])) }
+            switch try forward(ids: [id], state: incoming) {
+            case .token(let token): candidates.append([TokenCandidate(id: token, logit: 0)])
+            case .state(let next): bytes.append(next.bytes)
+            default: throw MeshError.protocolViolation("unexpected output")
+            }
+        }
+        if isLast { return .candidates(candidates) }
+        return .state(StageState(width: slice.stateWidth, dtype: .float32, bytes: bytes))
+    }
+
     func forward(ids: [Int32], state: StageState?) throws -> StageOutput {
         check("forward")
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }

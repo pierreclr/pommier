@@ -324,7 +324,7 @@ public final class OriginSession: @unchecked Sendable {
         // token and the draft of the one after; when the draft holds, the pass gives two tokens.
         // POMMIER_DRAFTS=off ignores the drafts; =refuse sends them and takes every one back (a test of the rewind).
         let mode = ProcessInfo.processInfo.environment["POMMIER_DRAFTS"] ?? "on"
-        var draft = mode == "off" ? nil : readings.last.flatMap { Speculation.unpack($0.candidates).draft }
+        var draft = mode == "off" ? nil : readings.last.flatMap { Speculation.unpack($0.candidates).drafts.first }
         var rewind = false
         var drafted = 0, held = 0
         // POMMIER_TRACE=path: one line per token chosen (id, gap between the two best scores, rows of the pass).
@@ -340,9 +340,9 @@ public final class OriginSession: @unchecked Sendable {
             onToken(current)
             if tokens.count >= maxTokens { break }
             var ids = [current]
-            if rewind { ids.insert(Speculation.rewindMarker, at: 0) }
             let sent = draft
-            if let sent { ids.append(sent); drafted += 1 }
+            if let sent { ids = [Speculation.draftCount(1), current, sent]; drafted += 1 }
+            if rewind { ids.insert(Speculation.rewindMarker, at: 0) }
             let step = try await origin.step(ids: ids)
             let reply = Speculation.unpack(step.candidates)
             rewind = false
@@ -359,19 +359,19 @@ public final class OriginSession: @unchecked Sendable {
                         onToken(first)
                         note(reply.rows[1], 2)
                         current = second
-                        draft = reply.draft
+                        draft = reply.drafts.first
                     }
                 } else {
                     // The draft was wrong: its row is taken back with the next pass, which carries the
                     // draft the last stage made from the right token.
                     current = first
                     rewind = true
-                    draft = mode == "refuse" ? nil : reply.draft
+                    draft = mode == "refuse" ? nil : reply.drafts.first
                 }
             } else {
                 note(reply.rows[0], 1)
                 current = reply.rows[0].first?.id ?? step.token
-                draft = mode == "off" ? nil : reply.draft
+                draft = mode == "off" ? nil : reply.drafts.first
             }
             steps += 1
             network += step.networkMicroseconds

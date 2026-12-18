@@ -91,6 +91,17 @@
 <p>During a burst the M5 keeps 87 % of its CPU and 23 % of its memory free; the M3 keeps 91 % and 60 %. The trio draws 26 W idle and between 27 and 54 W while serving, read on the charger (a coarse reading: the meter refreshes every 30 to 60 seconds).</p>
 <h3>Contexts</h3>
 <p>A conversation of 4,000 tokens costs about 30 MB on each device. Each device keeps sixteen conversations in memory while three generate. A client can name its conversation, and delete it when it is done. The server reports how many prompt tokens it did not have to read again, in the standard field of the OpenAI format.</p>
+<h3>Drafts from the model's own head (17 December, experimental)</h3>
+<p>Qwen4 comes with a small head that guesses the next tokens. Pommier runs it on the last device and sends its guesses as extra rows of the next pass: each guess the model agrees with saves a trip around the ring, a wrong one is thrown away, so the text stays the model's choice. The head is <b>mtp2</b>, retrained by Damien Schaerer for his engine <a href="https://github.com/NoxalisLab/qengine">qengine</a> (Apache 2.0), converted to MLX; up to three guesses per pass, and, his idea too, none when the head is not confident enough.</p>
+<table>
+<thead><tr><th>One conversation, split 15/13/12</th><th>Without drafts</th><th>With drafts</th></tr></thead>
+<tbody>
+<tr><td>Code, 12 tasks in 12 languages</td><td>33.7 tk/s</td><td><b>48.9 tk/s</b> (+45 %)</td></tr>
+<tr><td>Rewriting an existing file</td><td>34.5 tk/s</td><td><b>56 tk/s</b> (+62 %)</td></tr>
+<tr><td>Prose, English or French</td><td>34.5 tk/s</td><td>34 to 35 tk/s</td></tr>
+</tbody>
+</table>
+<p>With coding agents, drafts go to up to three conversations and the rest share passes, one token of each in the same pass: one agent writes at 42.9 tk/s instead of 27.6, three agents finish in 196 s instead of 252 s. Each extra row costs about 30 % of a pass on these chips, because every token reads its own experts: drafts only pay when they are right. <a href="https://github.com/pierreclr/pommier/blob/main/docs/research/mtp-drafts-2026-12-17.md">Method, tables and limits</a>.</p>
 </section>
 
 <section>
@@ -139,7 +150,7 @@
 <li>The layer split and the relay through the M5 are set by hand for these three devices. There is no general placement algorithm, on purpose.</li>
 <li>The quality of the 4-bit weights against the full-precision model was not measured here. The published scores of this model are for full precision.</li>
 <li>Speech to text on the Neural Engine is measured on the side, not built into the app.</li>
-<li>The model ships with a small head that proposes a second token at each pass. It is coded and was measured on two devices: 56 to 94 % of its proposals are accepted, with no net gain in speed (20 to 28 tokens per second against 23 to 28). It is switched off.</li>
+<li>Drafts and shared passes are experimental and off by default. With the draft head on board the iPad peaks at 8.7 GB with six agents, more than it can lend safely.</li>
 </ul>
 <p>A dedicated GPU is faster than all of this, and it is the right tool when speed is the only goal. The point here is different: use what is already on the desk, at the power draw of a light bulb, and leave it usable.</p>
 </section>
@@ -147,7 +158,7 @@
 <section>
 <h2>Where this could go</h2>
 <ul>
-<li>Two conversations per pass on each device: measured at 1.1 to 1.25 times the cost of one, which would double the number of conversations in flight.</li>
+<li>A draft head of our own, trained the way mtp2 was but on the 4-bit model and on the work of coding agents in TypeScript, Swift, Rust, JavaScript and Python; and a smaller one on the Neural Engine, so that guessing no longer takes time from the GPU.</li>
 <li>Contexts condensed by the model itself in idle slots, so a conversation has no fixed length limit while working memory stays bounded.</li>
 <li>A low-priority queue for work that can wait, served only when a slot is free and the chips are cool.</li>
 <li>Admission by measurement: the origin already times every device at every token.</li>

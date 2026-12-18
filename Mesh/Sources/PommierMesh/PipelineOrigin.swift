@@ -243,7 +243,7 @@ public final class PipelineOrigin: @unchecked Sendable {
             switch message {
             case .error(let id, let code, _, _):
                 if id == 0 || code == .peerUnavailable { everyone = true } else if let box = waiters[id] { targets = [box] }
-            case .result(let id, _, _, _), .lastState(let id, _, _):
+            case .result(let id, _, _, _), .lastState(let id, _, _), .rowResults(let id, _, _):
                 if let box = waiters[id] { targets = [box] }
             case .resetDone(let id), .forkDone(let id):
                 if let box = waiters[id] { targets = [box] }
@@ -262,7 +262,7 @@ public final class PipelineOrigin: @unchecked Sendable {
             var answersARequest = false
             if case .message(let message, _) = event {
                 switch message {
-                case .result, .lastState, .resetDone, .forkDone, .encodedImages, .error: answersARequest = true
+                case .result, .lastState, .rowResults, .resetDone, .forkDone, .encodedImages, .error: answersARequest = true
                 default: break
                 }
             }
@@ -513,7 +513,244 @@ public final class PipelineOrigin: @unchecked Sendable {
         }
         try beginShared(slot: slot)
         defer { endShared(slot: slot) }
+        let busy = stepsInRows ? busySlots(stepping: slot) : 1
+        if stepsInRows, ids.count == 1, positions == nil, !mark, !headAtOrigin, hosted != nil, localSlice != nil,
+           hasRemoteStages, busy > rowsAbove {
+            return try await stepInRows(token: ids[0], slot: slot)
+        }
         return try await stepUnlocked(ids: ids, positions: positions, slot: slot, mark: mark)
+    }
+
+    /// EXPERIMENTAL: row passes start once more than this many conversations step at once
+    /// (`POMMIER_BATCH_ROWS_ABOVE`, default 3): below, each keeps passes of its own, where the
+    /// last stage's draft head can add drafts.
+    public var rowsAbove = Int(ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS_ABOVE"] ?? "") ?? 3
+    /// Guarded by `lock`: when each slot last stepped.
+    private var lastStepAt: [Int: UInt64] = [:]
+
+    /// The conversations that stepped in the last half second, `slot` (stepping now) included.
+    private func busySlots(stepping slot: Int) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        // Read under the lock: another conversation may have written a later time just before.
+        let now = DispatchTime.now().uptimeNanoseconds
+        lastStepAt[slot] = now
+        lastStepAt = lastStepAt.filter { $0.value + 500_000_000 > now }
+        return lastStepAt.count
+    }
+
+    private var hasRemoteStages: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return first != nil
+    }
+
+    // MARK: - One-token steps of several conversations in one pass (EXPERIMENTAL)
+
+    /// EXPERIMENTAL (POMMIER_BATCH_ROWS=1 on every device, in the environment or the defaults):
+    /// the one-token `step`s of different slots (the API serving several conversations) are
+    /// gathered and travel as ONE `forwardRows` pass, one row per conversation. Prompts, marks
+    /// and image positions still travel as passes of their own. Off: nothing changes.
+    public static let rowsInSteps =
+        UserDefaults.standard.bool(forKey: "POMMIER_BATCH_ROWS") || ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS"] != nil
+    /// `rowsInSteps` for this origin (tests turn it on). Set it between calls only.
+    public var stepsInRows = PipelineOrigin.rowsInSteps
+    /// Row passes on their way at once (about one per stage, so that every stage has one to work
+    /// on); the conversations are spread evenly over them (`POMMIER_BATCH_ROWS_GROUPS`, default 3).
+    public var rowGroups = Int(ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS_GROUPS"] ?? "") ?? 3
+    /// After a row pass comes back, how long its conversations are waited for to come back with
+    /// their next token before a new pass leaves without them (`POMMIER_BATCH_ROWS_GATHER_MS`).
+    public var rowGatherSeconds = (Double(ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS_GATHER_MS"] ?? "") ?? 2) / 1000
+
+    private struct RowWaiter {
+        let slot: Int
+        let token: Int32
+        let done: Once<PipelineStep>
+    }
+
+    private struct RowPass {
+        let waiters: [RowWaiter]
+        let started: UInt64
+    }
+
+    /// Guarded by `lock`.
+    private var rowQueue: [RowWaiter] = []
+    private var rowPasses: [UInt32: RowPass] = [:]
+    /// Slots of a pass that came back, expected with their next token until `rowExpectedUntil`.
+    private var rowExpected: Set<Int> = []
+    private var rowExpectedUntil: UInt64 = 0
+    private var rowDispatching = false
+    private var rowPassesSent = 0
+    private var rowsSent = 0
+    private var rowPassesShared = 0
+
+    /// Row passes sent since this origin was made, the rows they held, and the passes that held
+    /// more than one row (conversations really computed together).
+    public var rowPassTotals: (passes: Int, rows: Int, shared: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (rowPassesSent, rowsSent, rowPassesShared)
+    }
+    /// The row passes' replies, and the wake-ups of the dispatcher (a `ping` with `rowKick`).
+    private let rowMailbox = Mailbox<Event>(capacity: 4096)
+    private static let rowKick: UInt64 = 0x524F_5753
+
+    private func stepInRows(token: Int32, slot: Int) async throws -> PipelineStep {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PipelineStep, Error>) in
+            lock.lock()
+            rowQueue.append(RowWaiter(slot: slot, token: token, done: Once(continuation)))
+            rowExpected.remove(slot)
+            let start = !rowDispatching
+            rowDispatching = true
+            lock.unlock()
+            if start {
+                Task { await self.dispatchRows() }
+            } else {
+                rowMailbox.push(.message(.ping(nonce: Self.rowKick), .first))
+            }
+        }
+    }
+
+    /// Sends the waiting conversations as row passes and hands each its answer; ends when
+    /// nothing waits and nothing is on its way.
+    private func dispatchRows() async {
+        while true {
+            lock.lock()
+            let now = DispatchTime.now().uptimeNanoseconds
+            if rowPasses.isEmpty && rowQueue.isEmpty {
+                rowExpected.removeAll()
+                rowDispatching = false
+                lock.unlock()
+                return
+            }
+            let groups = max(1, rowGroups)
+            var batch: [RowWaiter] = []
+            var wait = configuration.requestTimeout
+            if !rowQueue.isEmpty && rowPasses.count < groups {
+                if !rowExpected.isEmpty && now < rowExpectedUntil {
+                    wait = max(0.0002, Double(rowExpectedUntil - now) / 1e9)
+                } else {
+                    rowExpected.removeAll()
+                    let active = rowQueue.count + rowPasses.values.reduce(0) { $0 + $1.waiters.count }
+                    let cap = max(1, (active + groups - 1) / groups)
+                    batch = Array(rowQueue.prefix(cap))
+                    rowQueue.removeFirst(batch.count)
+                }
+            }
+            let oldest = rowPasses.values.map(\.started).min()
+            lock.unlock()
+
+            if !batch.isEmpty {
+                await launchRows(batch)
+                continue
+            }
+            let event: Event
+            do {
+                event = try await rowMailbox.next(timeout: wait)
+            } catch {
+                if let oldest, Double(DispatchTime.now().uptimeNanoseconds - oldest) / 1e9 > configuration.requestTimeout {
+                    closeConnections()
+                    failAllRows(MeshError.timeout("no answer from the pipeline within \(configuration.requestTimeout) s"))
+                }
+                continue
+            }
+            switch event {
+            case .message(.rowResults(let id, let rows, let timings), _):
+                lock.lock()
+                let pass = rowPasses.removeValue(forKey: id)
+                if let pass {
+                    rowExpected.formUnion(pass.waiters.map(\.slot))
+                    rowExpectedUntil = DispatchTime.now().uptimeNanoseconds + UInt64(rowGatherSeconds * 1e9)
+                }
+                lock.unlock()
+                unregister([id])
+                guard let pass else { continue }
+                guard rows.count == pass.waiters.count, rows.allSatisfy({ !$0.isEmpty }) else {
+                    let error = MeshError.protocolViolation("\(rows.count) rows answered for \(pass.waiters.count) sent")
+                    for waiter in pass.waiters { waiter.done.fail(error) }
+                    continue
+                }
+                let roundTrip = (DispatchTime.now().uptimeNanoseconds - pass.started) / 1000
+                for (waiter, row) in zip(pass.waiters, rows) {
+                    waiter.done.succeed(PipelineStep(
+                        token: row[0].id, candidates: row, timings: timings, roundTripMicroseconds: roundTrip))
+                }
+            case .message(.error(let id, let code, let device, let text), _):
+                if code == .peerUnavailable || id == 0 {
+                    if code == .peerUnavailable { closeConnections() }
+                    failAllRows(code == .peerUnavailable
+                        ? MeshError.stageUnavailable(device: device, detail: text)
+                        : MeshError.remote(code: code, device: device, message: text))
+                } else {
+                    lock.lock()
+                    let pass = rowPasses.removeValue(forKey: id)
+                    lock.unlock()
+                    unregister([id])
+                    for waiter in pass?.waiters ?? [] {
+                        waiter.done.fail(MeshError.remote(code: code, device: device, message: text))
+                    }
+                }
+            case .closed(let link, let error):
+                closeConnections()
+                failAllRows(MeshError.stageUnavailable(device: device(of: link), detail: "connection lost: \(error)"))
+            case .message:
+                continue
+            }
+        }
+    }
+
+    /// Runs the local stage on `batch` and sends the pass on; a failure fails its conversations.
+    private func launchRows(_ batch: [RowWaiter]) async {
+        let started = DispatchTime.now().uptimeNanoseconds
+        var requestID: UInt32?
+        do {
+            let (id, firstConnection, _) = try prepareRequest()
+            requestID = id
+            guard let firstConnection, let hosted, let slice = localSlice else { throw MeshError.notConnected }
+            register(id, rowMailbox)
+            lock.lock()
+            rowPasses[id] = RowPass(waiters: batch, started: started)
+            rowPassesSent += 1
+            rowsSent += batch.count
+            if batch.count > 1 { rowPassesShared += 1 }
+            lock.unlock()
+            let (output, micros) = try await hosted.forwardRows(
+                slots: batch.map(\.slot), ids: batch.map(\.token), state: nil)
+            guard case .state(let state) = output else {
+                throw MeshError.protocolViolation("the local stage returned tokens but remote stages follow")
+            }
+            do {
+                try await firstConnection.send(
+                    .forwardRows(
+                        requestID: id, slots: batch.map { UInt8($0.slot) }, ids: batch.map(\.token), state: state,
+                        timings: [StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros)]),
+                    timeout: configuration.sendTimeout)
+            } catch {
+                closeConnections()
+                throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+            }
+        } catch {
+            if let requestID {
+                lock.lock()
+                rowPasses[requestID] = nil
+                lock.unlock()
+                unregister([requestID])
+            }
+            for waiter in batch { waiter.done.fail(error) }
+        }
+    }
+
+    /// Fails every conversation waiting for a row pass or on one.
+    private func failAllRows(_ error: Error) {
+        lock.lock()
+        let waiters = rowQueue + rowPasses.values.flatMap(\.waiters)
+        let ids = Array(rowPasses.keys)
+        rowQueue.removeAll()
+        rowPasses.removeAll()
+        rowExpected.removeAll()
+        lock.unlock()
+        unregister(ids)
+        for waiter in waiters { waiter.done.fail(error) }
     }
 
     private func stepUnlocked(
@@ -752,6 +989,161 @@ public final class PipelineOrigin: @unchecked Sendable {
                 ready.append(pass.slot)
             } else {
                 return
+            }
+        }
+    }
+
+    /// EXPERIMENTAL (POMMIER_BATCH_ROWS=1 on every device): `interleave`, with the conversations
+    /// split into `groups` groups (about one per stage, so that every stage has a pass to work
+    /// on). The conversations of a group that each continue with one token travel as ONE pass of
+    /// one row each (`forwardRows`); a prompt still travels as a pass of its own. A group goes
+    /// round again once every pass of it came back. The output head runs on the last stage.
+    public func interleaveRows(
+        slots: Int, groups: Int, next: (_ slot: Int, _ previous: PipelineStep?) throws -> SlotWork?
+    ) async throws {
+        try begin()
+        defer { end() }
+        guard let hosted, let slice = localSlice else {
+            throw MeshError.notReady("interleaved conversations need a local stage")
+        }
+        let count = max(1, slots)
+        let groupCount = min(max(1, groups), count)
+        let members = (0..<groupCount).map { g in Array(stride(from: g, to: count, by: groupCount)) }
+        var readyGroups = Array(0..<groupCount)
+        var done = Set<Int>()
+        var last = [PipelineStep?](repeating: nil, count: count)
+        /// Per request: its group, its slots (in row order) and when it left.
+        var pending: [UInt32: (group: Int, slots: [Int], started: UInt64)] = [:]
+        var waitingPasses = [Int](repeating: 0, count: groupCount)
+        var mailbox: Mailbox<Event>?
+
+        func send(_ message: WireMessage, on connection: FramedConnection) async throws {
+            do {
+                try await connection.send(message, timeout: configuration.sendTimeout)
+            } catch {
+                closeConnections()
+                throw MeshError.stageUnavailable(device: device(of: .first), detail: "\(error)")
+            }
+        }
+
+        while true {
+            if !readyGroups.isEmpty {
+                let group = readyGroups.removeFirst()
+                var rows: [(slot: Int, token: Int32)] = []
+                for slot in members[group] where !done.contains(slot) {
+                    guard let work = try next(slot, last[slot]) else {
+                        done.insert(slot)
+                        continue
+                    }
+                    if !work.fresh && work.ids.count == 1 {
+                        rows.append((slot, work.ids[0]))
+                        continue
+                    }
+                    // A prompt: a pass of its own, as `interleave` sends it.
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    let (requestID, firstConnection, box) = try prepareRequest()
+                    mailbox = box
+                    guard let firstConnection else { throw MeshError.notReady("interleaved conversations need a remote stage") }
+                    if work.fresh {
+                        try await hosted.reset(slot: slot)
+                        try await send(.reset(requestID: requestID, slot: UInt8(slot)), on: firstConnection)
+                    }
+                    let (output, micros) = try await hosted.forward(ids: work.ids, state: nil, slot: slot)
+                    guard case .state(let state) = output else {
+                        throw MeshError.protocolViolation("the local stage returned a token but remote stages follow")
+                    }
+                    try await send(
+                        .forward(
+                            requestID: requestID, ids: work.ids, positions: nil, state: state,
+                            timings: [StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros)],
+                            slot: UInt8(slot)),
+                        on: firstConnection)
+                    pending[requestID] = (group, [slot], started)
+                    waitingPasses[group] += 1
+                }
+                if !rows.isEmpty {
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    let (requestID, firstConnection, box) = try prepareRequest()
+                    mailbox = box
+                    guard let firstConnection else { throw MeshError.notReady("interleaved conversations need a remote stage") }
+                    let (output, micros) = try await hosted.forwardRows(
+                        slots: rows.map(\.slot), ids: rows.map(\.token), state: nil)
+                    guard case .state(let state) = output else {
+                        throw MeshError.protocolViolation("the local stage returned tokens but remote stages follow")
+                    }
+                    try await send(
+                        .forwardRows(
+                            requestID: requestID, slots: rows.map { UInt8($0.slot) }, ids: rows.map(\.token), state: state,
+                            timings: [StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros)]),
+                        on: firstConnection)
+                    pending[requestID] = (group, rows.map(\.slot), started)
+                    waitingPasses[group] += 1
+                }
+            } else if let box = mailbox, !pending.isEmpty {
+                let (id, answer) = try await awaitAnyRows(box) { pending[$0] != nil }
+                guard let pass = pending.removeValue(forKey: id) else { continue }
+                let roundTrip = (DispatchTime.now().uptimeNanoseconds - pass.started) / 1000
+                switch answer {
+                case .single(let reply):
+                    let (token, candidates, timings) = try await resolve(reply)
+                    last[pass.slots[0]] = PipelineStep(
+                        token: token, candidates: candidates, timings: timings, roundTripMicroseconds: roundTrip)
+                case .rows(let rows, let timings):
+                    guard rows.count == pass.slots.count, rows.allSatisfy({ !$0.isEmpty }) else {
+                        throw MeshError.protocolViolation("\(rows.count) rows answered for \(pass.slots.count) sent")
+                    }
+                    for (slot, row) in zip(pass.slots, rows) {
+                        last[slot] = PipelineStep(
+                            token: row[0].id, candidates: row, timings: timings, roundTripMicroseconds: roundTrip)
+                    }
+                }
+                waitingPasses[pass.group] -= 1
+                if waitingPasses[pass.group] == 0 { readyGroups.append(pass.group) }
+            } else {
+                return
+            }
+        }
+    }
+
+    private enum RowsAnswer {
+        case single(Reply)
+        case rows([[TokenCandidate]], [StageTiming])
+    }
+
+    /// `awaitAnyResult`, also taking the answers to `forwardRows`.
+    private func awaitAnyRows(
+        _ mailbox: Mailbox<Event>, isPending: (UInt32) -> Bool
+    ) async throws -> (UInt32, RowsAnswer) {
+        while true {
+            let event: Event
+            do {
+                event = try await mailbox.next(timeout: configuration.requestTimeout)
+            } catch {
+                closeConnections()
+                throw MeshError.timeout("no answer from the pipeline within \(configuration.requestTimeout) s")
+            }
+            switch event {
+            case .message(let message, _):
+                if case .rowResults(let id, let rows, let timings) = message, isPending(id) {
+                    return (id, .rows(rows, timings))
+                }
+                if let reply = Reply(message, isPending: isPending) {
+                    switch message {
+                    case .result(let id, _, _, _), .lastState(let id, _, _): return (id, .single(reply))
+                    default: break
+                    }
+                }
+                if case .error(let id, let code, let device, let text) = message,
+                   isPending(id) || id == 0 || code == .peerUnavailable {
+                    if code == .peerUnavailable {
+                        closeConnections()
+                        throw MeshError.stageUnavailable(device: device, detail: text)
+                    }
+                    throw MeshError.remote(code: code, device: device, message: text)
+                }
+            case .closed(let link, let error):
+                closeConnections()
+                throw MeshError.stageUnavailable(device: device(of: link), detail: "connection lost: \(error)")
             }
         }
     }

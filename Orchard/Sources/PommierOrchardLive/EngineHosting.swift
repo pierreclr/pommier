@@ -225,6 +225,8 @@ final class EngineServingSession: ServingSession, InterleaveBenching, @unchecked
     struct Fed {
         var prompt: [Int32] = []
         var generated: [Int32] = []
+        /// The drafts at the end of `generated`, which a rewind takes back.
+        var drafts = 0
         var isEmpty: Bool { prompt.isEmpty }
     }
     private let fedLock = NSLock()
@@ -268,8 +270,14 @@ final class EngineServingSession: ServingSession, InterleaveBenching, @unchecked
 
     /// One conversation per stage of the pipeline: with as many conversations in flight as stages,
     /// no stage waits for the ring to come round.
+    /// EXPERIMENTAL: with one-token steps gathered in row passes (`PipelineOrigin.stepsInRows`),
+    /// more conversations than stages share the passes: `POMMIER_BATCH_ROWS_CONCURRENT`, default 8.
     var concurrentConversations: Int {
         let stages = (session.localRunner == nil ? 0 : 1) + session.origin.configuration.route.count
+        if session.origin.stepsInRows, stages > 1 {
+            let wanted = Int(ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS_CONCURRENT"] ?? "") ?? 8
+            return max(1, min(slotCount, max(stages, wanted)))
+        }
         return max(1, min(slotCount, stages))
     }
 
@@ -309,6 +317,10 @@ final class EngineServingSession: ServingSession, InterleaveBenching, @unchecked
         var cached = 0
         let known = fed(slot)
         setFed(Fed(), slot: slot)
+        if session.origin.stepsInRows {
+            let totals = session.origin.rowPassTotals
+            log("rows (EXPERIMENTAL): \(totals.passes) passes held \(totals.rows) rows so far, \(totals.shared) of them more than one row")
+        }
         if images.isEmpty {
             let kept = resume(prompt, after: known)
             // A conversation that does not go on in its own slot starts from a copy of another
@@ -345,24 +357,41 @@ final class EngineServingSession: ServingSession, InterleaveBenching, @unchecked
             (token, reading) = try await session.read(prompt: prepared.ids, images: prepared, slot: slot)
             count = prepared.ids.count
         }
-        let step = ServingStep(
-            token: token, candidates: reading.candidates, timings: reading.computeMicroseconds.map { (device: $0.device, microseconds: $0.micros) },
+        let packed = Speculation.unpack(reading.candidates)
+        var step = ServingStep(
+            token: token, candidates: packed.rows.last ?? [], timings: reading.computeMicroseconds.map { (device: $0.device, microseconds: $0.micros) },
             roundTripMicroseconds: UInt64(reading.seconds * 1e6), networkMicroseconds: reading.networkMicroseconds,
             cachedTokens: cached)
+        step.drafts = packed.drafts
         return (token, step, count)
     }
 
     func step(_ token: Int32, slot: Int) async throws -> ServingStep {
+        try await step(ids: [token], slot: slot)
+    }
+
+    /// DEVELOPMENT (MTP drafts): `ids` may start with markers (see `Speculation`): the stages
+    /// take back the drafts of the last pass, and this pass ends with drafts.
+    func step(ids: [Int32], slot: Int) async throws -> ServingStep {
         var known = fed(slot)
         setFed(Fed(), slot: slot)
-        let step = try await session.origin.step(ids: [token], slot: slot)
+        let step = try await session.origin.step(ids: ids, slot: slot)
         if !known.isEmpty {
-            known.generated.append(token)
+            // What the stages hold: the rows of every pass, less the drafts taken back.
+            let pass = Speculation.split(ids)
+            if pass.rewind { known.generated.removeLast(min(known.drafts, known.generated.count)) }
+            known.generated += pass.ids
+            known.drafts = pass.drafts
             setFed(known, slot: slot)
         }
-        return ServingStep(
-            token: step.token, candidates: step.candidates, timings: step.timings.map { (device: $0.device, microseconds: $0.computeMicroseconds) },
+        let packed = Speculation.unpack(step.candidates)
+        var serving = ServingStep(
+            token: packed.rows.last?.first?.id ?? step.token, candidates: packed.rows.last ?? [],
+            timings: step.timings.map { (device: $0.device, microseconds: $0.computeMicroseconds) },
             roundTripMicroseconds: step.roundTripMicroseconds, networkMicroseconds: step.networkMicroseconds)
+        if packed.rows.count > 1 { serving.rows = packed.rows }
+        serving.drafts = packed.drafts
+        return serving
     }
 
     func probeLinks() async throws -> [LinkMeasurement] {

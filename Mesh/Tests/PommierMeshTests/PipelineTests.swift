@@ -306,6 +306,40 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    /// The same callers with their one-token steps gathered into row passes (EXPERIMENTAL).
+    func testConcurrentCallersInRowPassesGiveTheTokensOfEachAlone() async throws {
+        let prompts: [[Int32]] = [[11, 22, 33], [44, 55], [66], [77, 88], [99]]
+        let length = 10
+        let a = try await makeNode("node-a", layers: 3..<6, isLast: false, delay: 0.003)
+        let b = try await makeNode("node-b", layers: 6..<10, isLast: true, delay: 0.003)
+        let origin = makeOrigin(route: [hop(a), hop(b)], localLayers: 0..<3)
+        origin.stepsInRows = true
+        origin.rowGroups = 2
+        _ = try await origin.connect()
+        let answers = try await withThrowingTaskGroup(of: (Int, [Int32]).self) { group -> [[Int32]] in
+            for (slot, prompt) in prompts.enumerated() {
+                group.addTask {
+                    try await origin.reset(slot: slot)
+                    return (slot, try await self.answer(origin, prompt, slot: slot, length: length))
+                }
+            }
+            var all = [[Int32]](repeating: [], count: prompts.count)
+            for try await (slot, tokens) in group { all[slot] = tokens }
+            return all
+        }
+        for (prompt, answer) in zip(prompts, answers) {
+            XCTAssertEqual(answer, try referenceTokens(layers: 10, prompt: prompt, maxTokens: length))
+        }
+        let totals = origin.rowPassTotals
+        // A one-token prompt travels as a row too.
+        XCTAssertEqual(totals.rows, prompts.count * (length - 1) + prompts.filter { $0.count == 1 }.count)
+        XCTAssertLessThan(totals.passes, totals.rows, "the conversations were never grouped")
+        XCTAssertGreaterThan(totals.shared, 0)
+        await origin.shutdown()
+        await a.stop()
+        await b.stop()
+    }
+
     /// Reads `prompt` into `slot` then generates: `length` tokens in all.
     func answer(_ origin: PipelineOrigin, _ prompt: [Int32], slot: Int, length: Int) async throws -> [Int32] {
         var step = try await origin.step(ids: prompt, slot: slot)

@@ -48,7 +48,7 @@ let usage = """
     Layer ranges are written first..<last (last excluded) or first...last (last included).
     """
 
-let knownFlags: Set<String> = ["allow-any", "no-peer-to-peer", "low-latency", "final", "no-advertise", "chat", "help"]
+let knownFlags: Set<String> = ["bench-rows", "allow-any", "no-peer-to-peer", "low-latency", "final", "no-advertise", "chat", "help"]
 
 func say(_ line: String) {
     print(line)
@@ -112,6 +112,44 @@ do {
             }
             try arguments.checkAllUsed()
             HardwareBench.heat(model: URL(fileURLWithPath: parts[0]), gflopsPerCall: gflops, seconds: Double(seconds)) { stamped($0) }
+            break
+        }
+        if let directory = arguments.string("top-experts") {
+            // pommier bench --top-experts <model dir> --texts <ids file> (--layers 0..<14 | --slices a..<b,...):
+            // speed with the process's POMMIER_TOP_EXPERTS, or agreement of K = 8, 6, 4, 2 (MEASUREMENT).
+            let texts = try arguments.required("texts")
+            let range = try arguments.string("layers").map { try layers($0) }
+            let slices = try (arguments.string("slices") ?? "0..<7,7..<14,14..<20,20..<27,27..<34,34..<40").split(separator: ",").map { try layers(String($0)) }
+            try arguments.checkAllUsed()
+            try HardwareBench.topExperts(
+                directory: URL(fileURLWithPath: (directory as NSString).expandingTildeInPath, isDirectory: true),
+                layers: range, slices: slices, tokens: URL(fileURLWithPath: texts)) { stamped($0) }
+            break
+        }
+        if let directory = arguments.string("batch-divergence") {
+            // pommier bench --batch-divergence <model dir> --texts <ids file> (--layers 0..<8 | --slices 0..<14,14..<27,27..<40 [--tokens 40]):
+            // probes on one slice, or greedy picks of the whole model slice after slice (DEVELOPMENT).
+            let texts = try arguments.required("texts")
+            let range = try arguments.string("layers").map { try layers($0) }
+            let slices = try (arguments.string("slices") ?? "0..<14,14..<27,27..<40").split(separator: ",").map { try layers(String($0)) }
+            let steps = try arguments.int("tokens", default: 40)
+            let rows = try arguments.int("rows", default: 8)
+            try arguments.checkAllUsed()
+            try HardwareBench.batchRowsDivergence(
+                directory: URL(fileURLWithPath: (directory as NSString).expandingTildeInPath, isDirectory: true),
+                layers: range, slices: slices, texts: URL(fileURLWithPath: texts), steps: steps, rows: rows) { stamped($0) }
+            break
+        }
+        if let directory = arguments.string("batch-rows") {
+            // pommier bench --batch-rows <model dir> [--layers 0..<8] [--conversations 1,2,4,8] [--tokens 32]:
+            // one row of several conversations in one pass, against one pass per conversation (EXPERIMENTAL).
+            let range = try layers(arguments.string("layers") ?? "0..<8")
+            let counts = (arguments.string("conversations") ?? "1,2,4,8").split(separator: ",").compactMap { Int($0) }
+            let tokens = try arguments.int("tokens", default: 32)
+            try arguments.checkAllUsed()
+            try HardwareBench.batchRows(
+                directory: URL(fileURLWithPath: (directory as NSString).expandingTildeInPath, isDirectory: true),
+                layers: range, counts: counts, tokens: tokens) { stamped($0) }
             break
         }
         if let model = arguments.string("chunk-relay") {

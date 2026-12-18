@@ -81,6 +81,20 @@ MacBook Air M5 16 Go (18 couches, API), MacBook Air M3 24 Go (13 couches, encode
 
 Ce découpage à trois et le relais entre le M3 et l'iPad ont été réglés à la main, par des commandes de développement ; l'app ne les choisit pas encore seule.
 
+### Des devinettes avec la tête du modèle (17 décembre 2026, expérimental)
+
+Qwen4 est livré avec une petite tête de prédiction multi-token (MTP) qui devine les tokens suivants. Pommier la fait tourner sur le dernier appareil et envoie ses devinettes comme lignes en plus de la passe suivante : chaque devinette que le modèle confirme économise un tour complet de l'anneau, et une devinette fausse est jetée. La tête est **mtp2**, réentraînée par Damien Schaerer pour son moteur [qengine](https://github.com/NoxalisLab/qengine) ([poids](https://huggingface.co/noxalis/qengine-mtp2), Apache 2.0), convertie pour MLX. Jusqu'à trois devinettes par passe et, comme dans qengine, la tête arrête de deviner quand elle n'est pas assez sûre d'elle.
+
+Même trio, découpage 15/13/12, texte seul, une conversation, greedy :
+
+| | Sans devinettes | Avec devinettes | |
+|---|---|---|---|
+| Code, 12 tâches en 12 langages | 33,7 tk/s | **48,9 tk/s** | +45 % |
+| Réécriture d'un fichier existant | 34,5 tk/s | **56 tk/s** | +62 % |
+| Prose (anglais, français) | 34,5 tk/s | 34 à 35 tk/s | pas de perte |
+
+Avec des agents de code ([opencode](https://opencode.ai), un petit projet Python à corriger et compléter, devinettes jusqu'à trois conversations, passes partagées au-delà) : un agent écrit à 42,9 tk/s au lieu de 27,6 ; trois agents finissent en 196 s au lieu de 252 s. Tous les agents ont passé leurs tests à chaque run. Chaque ligne en plus dans une passe coûte environ 30 % sur ces puces (chaque token lit ses propres experts) : les devinettes rapportent quand elles sont justes, et le seuil les coupe quand elles ne le seraient pas. La méthode, tous les tableaux et les limites (en anglais) : [`docs/research/mtp-drafts-2026-12-17.md`](docs/research/mtp-drafts-2026-12-17.md).
+
 ### L'épreuve réelle : des agents de code
 
 Trois agents [opencode](https://opencode.ai) branchés sur l'API ont écrit ensemble un pommier en Three.js, en six passes. C'est ce qui a fait trouver les défauts que les benchmarks ne montraient pas (tool calls perdus, contexte relu à chaque tour, même début de prompt lu trois fois). Le récit, les chiffres de chaque passe et l'arbre : [page du projet](https://pierreclr.github.io/pommier/fr/) ; le code des agents : [`docs/demo/apple-tree/`](docs/demo/apple-tree/src) ; le détail des mesures : [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md).
@@ -198,7 +212,7 @@ Les essais sur d'autres modèles (un étage pour un modèle de voix, des blocs d
 - **Le découpage à trois appareils avec relais se règle par des commandes de développement**, pas encore par l'app.
 - **Un agent relit parfois une partie de sa conversation** au lieu de reprendre où elle s'était arrêtée : environ un appel sur quatre lors du dernier essai, 7 à 19 s perdues à chaque fois. Cause non trouvée.
 - La transcription de la parole sur le Neural Engine est mesurée à part, pas intégrée à l'app.
-- Le modèle est livré avec une petite tête qui propose un deuxième token à chaque passe. Elle est codée et a été mesurée sur deux appareils : 56 à 94 % de ses propositions sont acceptées, sans gain net de vitesse (20 à 28 tokens par seconde contre 23 à 28). Elle est désactivée.
+- **Les devinettes et les passes partagées sont expérimentales** et coupées par défaut (`POMMIER_MTP_DIR` sur le dernier appareil, `POMMIER_BATCH_ROWS=1` sur chaque appareil). Avec la tête de devinettes, l'iPad monte à 8,7 Go avec six agents, au-delà de ce qu'il peut prêter sans risque.
 - **La qualité des poids en 4 bits** par rapport au modèle en pleine précision n'a pas été mesurée ici.
 - **La réflexion du modèle est coupée sauf demande** (`reasoning_effort` : `low`, `high` ou `xhigh`). Elle améliore les réponses aux questions difficiles et les ralentit beaucoup : le modèle peut réfléchir pendant des milliers de tokens.
 - **La première demande après le chargement paie une mise en route** de plusieurs secondes sur le premier appareil.
@@ -244,3 +258,5 @@ Une grande partie de ce code a été écrite avec un agent de programmation, et 
 ## Licence
 
 Licence Apache 2.0. Voir [LICENSE](LICENSE).
+
+La tête de devinettes qu'utilise Pommier, mtp2, est le travail de Damien Schaerer pour [qengine](https://github.com/NoxalisLab/qengine) (Apache 2.0) ; ses poids ne sont pas dans ce dépôt, `scripts/mtp/convert-mtp2.py` les convertit. Le seuil de confiance sur les devinettes est aussi son idée.

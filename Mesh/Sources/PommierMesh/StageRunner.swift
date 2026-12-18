@@ -66,6 +66,18 @@ public protocol StageRunner: AnyObject {
     /// which places the rows in its first layers. The defaults hold no tower and refuse.
     var hostsVisionTower: Bool { get }
     func imageRows(of files: [Data]) throws -> [EncodedImageRows]
+    /// EXPERIMENTAL: one new token of each of several conversations in one pass, row i continuing
+    /// slot `slots[i]` with `ids[i]`. A last stage returns the candidates of every row. The default
+    /// refuses.
+    func forwardRows(slots: [Int], ids: [Int32], state: StageState?) throws -> StageRowsOutput
+}
+
+/// What a pass holding one row of several conversations gives.
+public enum StageRowsOutput: Hashable, Sendable {
+    /// The state of every row, in order, for the next stage.
+    case state(StageState)
+    /// The last stage's candidates of every row, in order, best first.
+    case candidates([[TokenCandidate]])
 }
 
 extension StageRunner {
@@ -97,6 +109,10 @@ extension StageRunner {
 
     public func fork(from source: Int, to target: Int, keeping tokens: Int) throws {
         throw MeshError.protocolViolation("layers \(slice.layers) cannot copy a conversation")
+    }
+
+    public func forwardRows(slots: [Int], ids: [Int32], state: StageState?) throws -> StageRowsOutput {
+        throw MeshError.protocolViolation("layers \(slice.layers) cannot run rows of several conversations in one pass")
     }
 
     public func forward(ids: [Int32], positions: [Int32]?, state: StageState?) throws -> StageOutput {
@@ -254,6 +270,16 @@ final class HostedRunner: @unchecked Sendable {
                 ? runner.forward(ids: ids, positions: positions, state: state, slot: slot)
                 : runner.forwardWithoutHead(ids: ids, positions: positions, state: state, slot: slot)
             if mark { try? runner.mark(slot: slot) }
+            return (output, (DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        }
+    }
+
+    /// EXPERIMENTAL: see `StageRunner.forwardRows`; output and compute time.
+    func forwardRows(slots: [Int], ids: [Int32], state: StageState?) async throws -> (StageRowsOutput, UInt64) {
+        try await executor.run { [self] in
+            guard let runner else { throw MeshError.notReady("no stage loaded") }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let output = try runner.forwardRows(slots: slots, ids: ids, state: state)
             return (output, (DispatchTime.now().uptimeNanoseconds - started) / 1000)
         }
     }

@@ -81,6 +81,20 @@ MacBook Air M5 16 GB (18 layers, API), MacBook Air M3 24 GB (13 layers, image en
 
 This three-way split and the relay between the M3 and the iPad were set by hand, with development commands; the app does not choose them on its own yet.
 
+### Drafts from the model's own head (17 December 2026, experimental)
+
+Qwen4 comes with a small multi-token-prediction (MTP) head that guesses the next tokens. Pommier runs it on the last device and sends its guesses as extra rows of the next pass: every guess the model agrees with saves a full trip around the ring, and a wrong guess is thrown away. The head is **mtp2**, retrained by Damien Schaerer for his engine [qengine](https://github.com/NoxalisLab/qengine) ([weights](https://huggingface.co/noxalis/qengine-mtp2), Apache 2.0), converted to MLX. Up to three drafts per pass, and, as in qengine, the head stops guessing when it is not confident enough.
+
+Same trio, split 15/13/12, text only, one conversation, greedy:
+
+| | Without drafts | With drafts | |
+|---|---|---|---|
+| Code, 12 tasks in 12 languages | 33.7 tk/s | **48.9 tk/s** | +45 % |
+| Rewriting an existing file | 34.5 tk/s | **56 tk/s** | +62 % |
+| Prose (English, French) | 34.5 tk/s | 34 to 35 tk/s | no loss |
+
+With coding agents ([opencode](https://opencode.ai), a small Python project to fix and extend, drafts with up to three conversations, shared passes above): one agent writes at 42.9 tk/s instead of 27.6; three agents finish in 196 s instead of 252 s. Every agent passed its tests in every run. Each extra row of a pass costs about 30 % on these chips (each token reads its own experts), so drafts pay when they are right and the gate keeps them off when they are not. The method, every table and the limits: [`docs/research/mtp-drafts-2026-12-17.md`](docs/research/mtp-drafts-2026-12-17.md).
+
 ### The real trial: coding agents
 
 Three [opencode](https://opencode.ai) agents plugged into the API wrote a Three.js apple tree together, in six passes. That is what exposed the defects the benchmarks did not show (lost tool calls, a context read again at every turn, the same prompt start read three times). The story, the numbers of each pass and the tree: [project page](https://pierreclr.github.io/pommier/); the agents' code: [`docs/demo/apple-tree/`](docs/demo/apple-tree/src); the measurements in detail: [`docs/research/concurrent-serving-2026-12-15.md`](docs/research/concurrent-serving-2026-12-15.md) (in French).
@@ -198,7 +212,7 @@ Experiments with other models (a stage for a voice model, blocks of an image mod
 - **The three-device split with a relay is set with development commands**, not by the app yet.
 - **An agent sometimes reads part of its conversation again** instead of resuming where it stopped: about one call in four in the last trial, 7 to 19 s lost each time. Cause not found.
 - Speech to text on the Neural Engine is measured on the side, not built into the app.
-- The model ships with a small head that proposes a second token at each pass. It is coded and was measured on two devices: 56 to 94 % of its proposals are accepted, with no net gain in speed (20 to 28 tokens per second against 23 to 28). It is switched off.
+- **Drafts and shared passes are experimental** and off by default (`POMMIER_MTP_DIR` on the last device, `POMMIER_BATCH_ROWS=1` on every device). With the draft head on board, the iPad peaks at 8.7 GB with six agents, above what it can lend safely.
 - **The quality of the 4-bit weights** against the full-precision model was not measured here.
 - **The model's reasoning mode is off unless asked for** (`reasoning_effort`: `low`, `high` or `xhigh`). It makes answers better on hard questions and much slower: the model can think for thousands of tokens.
 - **The first request after loading pays a warm-up** of several seconds on the first device.
@@ -244,3 +258,5 @@ Much of this code was written with a coding agent, and contributions made the sa
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+The draft head Pommier uses, mtp2, is the work of Damien Schaerer for [qengine](https://github.com/NoxalisLab/qengine) (Apache 2.0); its weights are not in this repository, and `scripts/mtp/convert-mtp2.py` converts them. The confidence gate on drafts is also his idea.

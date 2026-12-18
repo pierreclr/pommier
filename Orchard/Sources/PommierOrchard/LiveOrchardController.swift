@@ -853,7 +853,9 @@ public final class LiveOrchardController: OrchardController {
             if let mine = outcome.millisecondsPerToken[me] { localMillisecondsPerToken = mine }
             deps.log(String(
                 format: "generation: %d prompt tokens (%d kept) in %.2f s, %d tokens at %.1f tokens/s", outcome.promptTokens,
-                outcome.cachedPromptTokens, outcome.promptSeconds, outcome.generatedTokens, outcome.tokensPerSecond))
+                outcome.cachedPromptTokens, outcome.promptSeconds, outcome.generatedTokens, outcome.tokensPerSecond)
+                + (outcome.draftsSent > 0
+                    ? " in \(outcome.decodeSteps) passes; MTP drafts: \(outcome.draftsHeld) of \(outcome.draftsSent) held" : ""))
         case .failure(let error):
             deps.log("generation failed: \(error)")
             if !(error is OrchardUnavailable), let plan = persisted.plan, plan.coordinator == me, plan.isRunning {

@@ -37,6 +37,7 @@ What lives where, so that a new note has an obvious home.
 | [Three chips](research/trois-puces-2026-12.md) (in French) | What are the CPU, the GPU and the Neural Engine of one chip each good for, next to a large model? |
 | [Neural Engine strategies](research/ne-strategies-2026-12-15.md) | Ideas to use the Neural Engine, ranked, with what was rejected and why. |
 | [Serving several conversations](research/concurrent-serving-2026-12-15.md) (in French) | Three devices, three conversations at once, shared prompt starts, the image encoder on another device, and the trial with coding agents. |
+| [DFlash2 drafts](research/dflash2-2026-12-18.md) | Can a separate block drafter replace the MTP head on three devices? Not yet: it wins on edits only. |
 | [Beyond text](research/beyond-text-2026-12.md) | Does the approach extend to speech, vision, image generation? |
 
 ## Writing a study

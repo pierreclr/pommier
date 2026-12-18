@@ -19,6 +19,10 @@ public enum InterleaveBench {
         /// Share the output head between this device and the last one, pass by pass, so that both
         /// take the same time for a token (see `HeadBalancer`). Otherwise the origin's setting holds.
         public var balanceHead = false
+        /// EXPERIMENTAL (POMMIER_BATCH_ROWS=1 on every device): the conversations continuing with one
+        /// token travel as one pass per group of `rowGroups` (see `PipelineOrigin.interleaveRows`).
+        public var rows = false
+        public var rowGroups = 3
         public init() {}
     }
 
@@ -138,7 +142,7 @@ public enum InterleaveBench {
             current[slot] = nil
         }
 
-        try await origin.interleave(slots: slots) { slot, previous in
+        let nextPass: (Int, PipelineStep?) throws -> PipelineOrigin.SlotWork? = { slot, previous in
             if let previous, var answer = current[slot] {
                 let token = previous.candidates.first?.id ?? previous.token
                 let reading = answer.tokens.isEmpty
@@ -172,6 +176,11 @@ public enum InterleaveBench {
             nextPrompt += 1
             current[slot] = (prompt, [])
             return .init(ids: prompts[prompt % prompts.count], fresh: true)
+        }
+        if options.rows {
+            try await origin.interleaveRows(slots: slots, groups: options.rowGroups, next: nextPass)
+        } else {
+            try await origin.interleave(slots: slots, next: nextPass)
         }
         closeWindow()
         let elapsed = seconds(since: began)

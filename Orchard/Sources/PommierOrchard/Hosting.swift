@@ -55,6 +55,12 @@ public struct ServingStep: Sendable {
     /// On the step a `read` returns: the prompt's first tokens that the slot already held and
     /// that were not read again. 0 otherwise.
     public var cachedTokens: Int
+    /// DEVELOPMENT (MTP drafts): after a pass with drafts, the candidates after the row before
+    /// them and after each draft (`candidates` are then the last ones); empty otherwise.
+    public var rows: [[TokenCandidate]] = []
+    /// DEVELOPMENT (MTP drafts): the last stage's guesses of the tokens after the most likely
+    /// one, assuming the most likely tokens are taken.
+    public var drafts: [Int32] = []
 
     public init(
         token: Int32, candidates: [TokenCandidate] = [], timings: [(device: DeviceID, microseconds: UInt64)],
@@ -93,6 +99,10 @@ public protocol ServingSession: AnyObject, Sendable {
     func read(prompt: [Int32], images: [Data], slot: Int) async throws -> (token: Int32, step: ServingStep, promptTokens: Int)
     /// `step(_:)` in the conversation of `slot`.
     func step(_ token: Int32, slot: Int) async throws -> ServingStep
+    /// DEVELOPMENT (MTP drafts): one pass of several ids in the conversation of `slot`, with
+    /// markers before them (`Speculation` in PommierRuntime). Only a session whose steps carry
+    /// drafts gets more than one id.
+    func step(ids: [Int32], slot: Int) async throws -> ServingStep
     /// How many of `prompt`'s first tokens the conversation of `slot` has already read and would
     /// keep (the next turn of the chat that used this slot); 0 when it would read all of it.
     func keptTokens(prompt: [Int32], slot: Int) -> Int
@@ -116,6 +126,7 @@ extension ServingSession {
         try await read(prompt: prompt, images: images)
     }
     public func step(_ token: Int32, slot: Int) async throws -> ServingStep { try await step(token) }
+    public func step(ids: [Int32], slot: Int) async throws -> ServingStep { try await step(ids[ids.count - 1], slot: slot) }
     public func keptTokens(prompt: [Int32], slot: Int) -> Int { 0 }
     public func sharedSlot(prompt: [Int32]) -> Int? { nil }
 }

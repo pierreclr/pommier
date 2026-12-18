@@ -82,6 +82,17 @@
 <p>Pendant une salve, le M5 garde 87 % de son CPU et 23 % de sa mémoire libres ; le M3 en garde 91 % et 60 %. Le trio tire 26 W au repos et entre 27 et 54 W en service, lus sur le chargeur (lecture grossière : le compteur ne se rafraîchit que toutes les 30 à 60 secondes).</p>
 <h3>Les contextes</h3>
 <p>Une conversation de 4 000 tokens coûte environ 30 Mo sur chaque appareil. Chaque appareil garde seize conversations en mémoire pendant que trois génèrent. Un client peut nommer sa conversation, et l'effacer quand il a fini. Le serveur annonce combien de tokens du prompt il n'a pas eu à relire, dans le champ standard du format OpenAI.</p>
+<h3>Des devinettes avec la tête du modèle (17 décembre, expérimental)</h3>
+<p>Qwen4 est livré avec une petite tête qui devine les tokens suivants. Pommier la fait tourner sur le dernier appareil et envoie ses devinettes comme lignes en plus de la passe suivante : chaque devinette que le modèle confirme économise un tour de l'anneau, une fausse est jetée, et le texte reste le choix du modèle. La tête est <b>mtp2</b>, réentraînée par Damien Schaerer pour son moteur <a href="https://github.com/NoxalisLab/qengine">qengine</a> (Apache 2.0), convertie pour MLX ; jusqu'à trois devinettes par passe et, c'est aussi son idée, aucune quand la tête n'est pas assez sûre d'elle.</p>
+<table>
+<thead><tr><th>Une conversation, découpage 15/13/12</th><th>Sans devinettes</th><th>Avec devinettes</th></tr></thead>
+<tbody>
+<tr><td>Code, 12 tâches en 12 langages</td><td>33,7 tk/s</td><td><b>48,9 tk/s</b> (+45 %)</td></tr>
+<tr><td>Réécriture d'un fichier existant</td><td>34,5 tk/s</td><td><b>56 tk/s</b> (+62 %)</td></tr>
+<tr><td>Prose, anglais ou français</td><td>34,5 tk/s</td><td>34 à 35 tk/s</td></tr>
+</tbody>
+</table>
+<p>Avec des agents de code, les devinettes vont jusqu'à trois conversations et les autres partagent leurs passes, un token de chacune dans la même passe : un agent écrit à 42,9 tk/s au lieu de 27,6, trois agents finissent en 196 s au lieu de 252 s. Chaque ligne en plus coûte environ 30 % d'une passe sur ces puces, parce que chaque token lit ses propres experts : les devinettes ne rapportent que quand elles sont justes. <a href="https://github.com/pierreclr/pommier/blob/main/docs/research/mtp-drafts-2026-12-17.md">Méthode, tableaux et limites</a> (en anglais).</p>
 </section>
 
 <section>
@@ -130,7 +141,7 @@
 <li>Le découpage des couches et le relais par le M5 sont réglés à la main pour ces trois appareils. Il n'y a pas d'algorithme général de placement, par choix.</li>
 <li>La qualité des poids en 4 bits par rapport au modèle en pleine précision n'a pas été mesurée ici. Les scores publiés de ce modèle valent pour la pleine précision.</li>
 <li>La transcription de la parole sur le Neural Engine est mesurée à part, pas intégrée à l'app.</li>
-<li>Le modèle est livré avec une petite tête qui propose un deuxième token à chaque passe. Elle est codée et a été mesurée sur deux appareils : 56 à 94 % de ses propositions sont acceptées, sans gain net de vitesse (20 à 28 tokens par seconde contre 23 à 28). Elle est désactivée.</li>
+<li>Les devinettes et les passes partagées sont expérimentales et coupées par défaut. Avec la tête de devinettes, l'iPad monte à 8,7 Go avec six agents, plus qu'il ne peut prêter sans risque.</li>
 </ul>
 <p>Un GPU dédié va plus vite que tout cela, et c'est le bon outil quand la vitesse est le seul but. Le propos ici est autre : se servir de ce qui est déjà sur le bureau, pour la consommation d'une ampoule, en le laissant utilisable.</p>
 </section>
@@ -138,7 +149,7 @@
 <section>
 <h2>Où cela peut mener</h2>
 <ul>
-<li>Deux conversations par passage sur chaque appareil : mesuré à 1,1 à 1,25 fois le coût d'une seule, ce qui doublerait le nombre de conversations en vol.</li>
+<li>Une tête de devinettes à nous, entraînée comme mtp2 mais sur le modèle en 4 bits et sur le travail d'agents de code en TypeScript, Swift, Rust, JavaScript et Python ; et une plus petite sur le Neural Engine, pour que deviner ne prenne plus de temps au GPU.</li>
 <li>Des contextes condensés par le modèle lui-même dans les créneaux libres : une conversation n'a plus de longueur maximale, la mémoire de travail reste bornée.</li>
 <li>Une file à basse priorité pour le travail qui peut attendre, servie seulement quand une place est libre et les puces froides.</li>
 <li>L'admission par la mesure : l'origine chronomètre déjà chaque appareil à chaque token.</li>

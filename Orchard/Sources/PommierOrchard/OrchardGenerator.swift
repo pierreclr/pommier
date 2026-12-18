@@ -24,8 +24,12 @@ public struct GenerationOutcome: Sendable {
     public var millisecondsPerToken: [DeviceID: Double]
     /// Network time of each generated token (round trip minus compute), milliseconds.
     public var networkMilliseconds: [Double]
+    /// DEVELOPMENT (MTP drafts): drafts sent with a pass, and those that held.
+    public var draftsSent = 0
+    public var draftsHeld = 0
 
-    public var tokensPerSecond: Double { decodeSeconds > 0 ? Double(decodeSteps) / decodeSeconds : 0 }
+    /// Tokens after the first per second (a pass gives two tokens when its draft holds).
+    public var tokensPerSecond: Double { decodeSeconds > 0 ? Double(max(0, generatedTokens - 1)) / decodeSeconds : 0 }
 }
 
 /// The API server's generator: runs requests through the orchard's pipeline, each in a
@@ -233,23 +237,64 @@ public final class OrchardGenerator: TextGenerating, @unchecked Sendable {
             }
             let networkMean = network.isEmpty ? nil : network.reduce(0, +) / Double(network.count)
             return GenerationMeasurements(
-                promptReadSeconds: promptSeconds, tokensPerSecond: seconds > 0 ? Double(steps) / seconds : 0,
+                promptReadSeconds: promptSeconds, tokensPerSecond: seconds > 0 ? Double(max(0, generated - 1)) / seconds : 0,
                 devices: devices, networkMillisecondsPerToken: networkMean, promptTokens: promptTokens,
                 cachedPromptTokens: firstStep.cachedTokens)
         }
-        while generated < request.maxTokens {
+        // DEVELOPMENT (MTP drafts): a last stage with the model's draft head answers each pass with
+        // guesses of the tokens after the next one; the next pass carries them as its last rows.
+        // Each row's token is drawn as without drafts (same sampler, same draws), and a guess holds
+        // when it equals the token drawn: a token without a trip round the ring. After a refused
+        // guess every stage takes back the drafts, and the guesses that held go again with the
+        // next pass. POMMIER_DRAFTS=off: no drafts.
+        let drafting = ProcessInfo.processInfo.environment["POMMIER_DRAFTS"] != "off"
+        var drafts = drafting && first == firstStep.candidates.first?.id ? firstStep.drafts : []
+        var refeed: [Int32] = []
+        var rewind = false
+        var drafted = 0
+        var held = 0
+        decoding: while generated < request.maxTokens {
             try Task.checkCancellation()
             continuation.yield(.token(Int(current)))
             generated += 1
             if stops.contains(current) || generated >= request.maxTokens { break }
-            let step = try await session.step(current, slot: slot)
+            let k = drafts.count
+            var ids: [Int32] = []
+            if rewind { ids.append(Self.rewindMarker) }
+            if k > 0 { ids.append(Self.draftCount(k)) }
+            ids += refeed + [current] + drafts
+            let step = ids.count == 1 ? try await session.step(current, slot: slot) : try await session.step(ids: ids, slot: slot)
             steps += 1
             for timing in step.timings {
                 if compute[timing.device] == nil { order.append(timing.device) }
                 compute[timing.device, default: 0] += timing.microseconds
             }
             network.append(Double(step.networkMicroseconds) / 1000)
-            current = sampler.pick(candidates: step.candidates, fallback: step.token)
+            drafted += k
+            let rows = k > 0 && step.rows.count == k + 1 ? step.rows : [step.candidates]
+            var accepted = 0
+            var next: Int32
+            while true {
+                let row = rows[accepted]
+                let token = sampler.pick(candidates: row, fallback: row.first?.id ?? step.token)
+                guard accepted < rows.count - 1, token == drafts[accepted] else {
+                    next = token
+                    break
+                }
+                accepted += 1
+                held += 1
+                continuation.yield(.token(Int(token)))
+                generated += 1
+                if stops.contains(token) || generated >= request.maxTokens { break decoding }
+            }
+            // The last stage drafted on the most likely tokens: its drafts follow only if those were taken.
+            var likeliest = 0
+            while likeliest < rows.count - 1, rows[likeliest].first?.id == drafts[likeliest] { likeliest += 1 }
+            let follow = likeliest == accepted && rows[accepted].first?.id == next
+            rewind = accepted < k
+            refeed = rewind ? Array(drafts[0 ..< accepted]) : []
+            current = next
+            drafts = drafting && follow ? step.drafts : []
             if steps % 16 == 0 { continuation.yield(.measurements(measurements())) }
         }
         continuation.yield(.measurements(measurements()))
@@ -258,6 +303,12 @@ public final class OrchardGenerator: TextGenerating, @unchecked Sendable {
             promptTokens: promptTokens, cachedPromptTokens: firstStep.cachedTokens, promptSeconds: promptSeconds, generatedTokens: generated, decodeSteps: steps,
             decodeSeconds: decodeSeconds,
             millisecondsPerToken: compute.mapValues { steps > 0 ? Double($0) / Double(steps) / 1000 : 0 },
-            networkMilliseconds: network)
+            networkMilliseconds: network, draftsSent: drafted, draftsHeld: held)
     }
+
+    /// `Speculation.rewindMarker` (PommierRuntime): before the ids of a pass, every stage takes
+    /// back the second row of the last pass.
+    static let rewindMarker: Int32 = -1
+    /// `Speculation.draftCount(k)`: the last `k` rows of the pass are drafts.
+    static func draftCount(_ k: Int) -> Int32 { -100 - Int32(k) }
 }

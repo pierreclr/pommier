@@ -352,8 +352,10 @@ public final class Stage {
         var drafterState: MTPDrafterState?
         var previousRows: MLXArray?
         var previousIds: [Int32]
-        var settledRows: Int
-        var speculated: [Int32]
+        var chained: Int
+        var fedTokens: [Int32]
+        var lastPass: Pass?
+        var rewoundTo: Int?
         var sharing: Sharing
     }
 
@@ -388,19 +390,21 @@ public final class Stage {
             ?? Conversation(
                 cache: model.newCache(), pendingFeatures: nil, pendingOffset: 0,
                 drafterState: drafter?.makeState(parameters: nil), previousRows: nil, previousIds: [],
-                settledRows: 0, speculated: [], sharing: Sharing())
+                chained: 0, fedTokens: [], lastPass: nil, rewoundTo: nil, sharing: Sharing())
         parked[slot] = Conversation(
             cache: cache, pendingFeatures: pendingFeatures, pendingOffset: pendingOffset,
             drafterState: drafterState, previousRows: previousRows, previousIds: previousIds,
-            settledRows: settledRows, speculated: speculated, sharing: sharing)
+            chained: chained, fedTokens: fedTokens, lastPass: lastPass, rewoundTo: rewoundTo, sharing: sharing)
         cache = incoming.cache
         pendingFeatures = incoming.pendingFeatures
         pendingOffset = incoming.pendingOffset
         drafterState = incoming.drafterState
         previousRows = incoming.previousRows
         previousIds = incoming.previousIds
-        settledRows = incoming.settledRows
-        speculated = incoming.speculated
+        chained = incoming.chained
+        fedTokens = incoming.fedTokens
+        lastPass = incoming.lastPass
+        rewoundTo = incoming.rewoundTo
         sharing = incoming.sharing
         slot = target
     }
@@ -413,8 +417,10 @@ public final class Stage {
         drafterState = drafter?.makeState(parameters: nil)
         previousRows = nil
         previousIds = []
-        settledRows = 0
-        speculated = []
+        chained = 0
+        fedTokens = []
+        lastPass = nil
+        rewoundTo = nil
         sharing = Sharing()
         Memory.clearCache()
     }
@@ -436,8 +442,6 @@ public final class Stage {
     /// fewer rows needs the state kept here. Text conversations only.
     public func mark() throws {
         guard !sharing.images else { throw StageError.cannotFork("it holds an image") }
-        // The draft head keeps its own history of the rows, which lags one pass behind.
-        guard drafter == nil else { throw StageError.cannotFork("the stage runs the MTP draft head") }
         guard sharing.tokens > 0 else { throw StageError.cannotFork("it holds nothing") }
         if sharing.marks.contains(where: { $0.tokens == sharing.tokens }) { return }
         guard sharing.marks.count < Self.markLimit else {
@@ -472,7 +476,6 @@ public final class Stage {
     /// - the marks up to `tokens`: shared with the source, so the copy can be copied in turn.
     public func fork(from source: Int, to target: Int, keeping tokens: Int) throws {
         for slot in [source, target] where !(0 ..< Self.slotCount).contains(slot) { throw StageError.noSuchSlot(slot) }
-        guard drafter == nil else { throw StageError.cannotFork("the stage runs the MTP draft head") }
         let held: (cache: [KVCache], sharing: Sharing)
         if source == slot {
             held = (cache, sharing)
@@ -520,18 +523,20 @@ public final class Stage {
         eval(copy.flatMap { $0.innerState() })
         let marks = held.sharing.marks.filter { $0.tokens <= tokens }
         let conversation = Conversation(
-            cache: copy, pendingFeatures: nil, pendingOffset: 0, drafterState: nil, previousRows: nil,
-            previousIds: [], settledRows: 0, speculated: [],
+            cache: copy, pendingFeatures: nil, pendingOffset: 0, drafterState: drafter?.makeState(parameters: nil),
+            previousRows: nil, previousIds: [], chained: 0, fedTokens: [], lastPass: nil, rewoundTo: nil,
             sharing: Sharing(tokens: tokens, images: false, marks: marks))
         if target == slot {
             cache = conversation.cache
             pendingFeatures = nil
             pendingOffset = 0
-            drafterState = nil
+            drafterState = conversation.drafterState
             previousRows = nil
             previousIds = []
-            settledRows = 0
-            speculated = []
+            chained = 0
+            fedTokens = []
+            lastPass = nil
+            rewoundTo = nil
             sharing = conversation.sharing
         } else {
             parked[target] = conversation
@@ -674,7 +679,7 @@ public final class Stage {
     // MARK: - Forward
 
     /// Runs the layers on `ids`; returns the streams `[1, L, width]`.
-    private func run(ids: [Int32], input: MLXArray?, positions: [Int32]?) throws -> MLXArray {
+    private func run(ids: [Int32], input: MLXArray?, positions: [Int32]?, checkpointAfter: Int? = nil) throws -> MLXArray {
         let tokens = MLXArray(ids, [1, ids.count])
         var rotary: MLXArray? = nil
         if let positions {
@@ -687,9 +692,12 @@ public final class Stage {
         switch model {
         case .text(let text):
             sharing.tokens += ids.count
-            // A two-row pass may be a draft to verify: the recurrent caches keep the state after its first row.
+            // A pass that ends with drafts keeps the recurrent state after its rows before them,
+            // which `rewindToCheckpoint` restores when a draft is refused.
+            let split = checkpointAfter.flatMap { $0 > 0 && $0 < ids.count ? $0 : nil }
+            lastPass = split.map { Pass(rows: ids.count, split: $0) }
             return text.stageForward(
-                ids: tokens, streams: input, positions: rotary, cache: cache, checkpointAfter: ids.count == 2 ? 1 : nil)
+                ids: tokens, streams: input, positions: rotary, cache: cache, checkpointAfter: split)
         case .multimodal(let multimodal, let vision, _, _):
             let embeddings =
                 input == nil
@@ -704,7 +712,7 @@ public final class Stage {
     /// Runs the stage on tokens `ids`. `streams` is the state returned by the previous stage
     /// (raw bytes, `ids.count` rows); `nil` for the first stage. `positions`: the tokens'
     /// (t, h, w) rotary positions, three per token, when the prompt holds an image.
-    public func forward(ids: [Int32], streams: Data?, positions: [Int32]? = nil) throws -> Data {
+    public func forward(ids: [Int32], streams: Data?, positions: [Int32]? = nil, checkpointAfter: Int? = nil) throws -> Data {
         var input: MLXArray? = nil
         if let streams {
             let expected = ids.count * streamWidth * streamDType.size
@@ -713,11 +721,100 @@ public final class Stage {
             }
             input = MLXArray(streams, [1, ids.count, streamWidth], dtype: streamDType)
         }
-        let output = try run(ids: ids, input: input, positions: positions)
+        let output = try run(ids: ids, input: input, positions: positions, checkpointAfter: checkpointAfter)
         eval(output, cache)
         streamWidth = output.dim(2)
         streamDType = output.dtype
         return output.asData(access: .copy).data
+    }
+
+    // MARK: - Several conversations in one pass (EXPERIMENTAL)
+
+    /// Whether passes holding one row of several conversations are allowed (`POMMIER_BATCH_ROWS`
+    /// set in the environment or the defaults). Off by default; nothing else changes when off.
+    public static let rowsOfSeveralConversations =
+        UserDefaults.standard.bool(forKey: "POMMIER_BATCH_ROWS") || ProcessInfo.processInfo.environment["POMMIER_BATCH_ROWS"] != nil
+
+    /// The caches of conversation `target`, made fresh when the slot was never used. Caches are
+    /// objects: the pass extends them in place, whether the slot is current or parked.
+    private func caches(ofSlot target: Int) throws -> [KVCache] {
+        guard (0 ..< Self.slotCount).contains(target) else { throw StageError.noSuchSlot(target) }
+        if target == slot { return cache }
+        if parked[target] == nil {
+            parked[target] = Conversation(
+                cache: try model.newCache(), pendingFeatures: nil, pendingOffset: 0,
+                drafterState: drafter?.makeState(parameters: nil), previousRows: nil, previousIds: [],
+                chained: 0, fedTokens: [], lastPass: nil, rewoundTo: nil, sharing: Sharing())
+        }
+        return parked[target]!.cache
+    }
+
+    /// Runs the layers on one new token of each conversation `slots[i]` (`ids[i]`), in ONE pass.
+    /// The weights that do not depend on the tokens (projections, router, shared expert) are read
+    /// once for all rows; each row's recurrent step and attention read its own slot's caches.
+    /// Text conversations of a text model, without the draft head.
+    private func runRows(slots: [Int], ids: [Int32], input: MLXArray?) throws -> MLXArray {
+        guard Self.rowsOfSeveralConversations else {
+            throw StageError.unsupportedModel("rows of several conversations in one pass: set POMMIER_BATCH_ROWS=1")
+        }
+        guard case .text(let text) = model else {
+            throw StageError.unsupportedModel("rows of several conversations: text model without draft head only")
+        }
+        guard slots.count == ids.count, !slots.isEmpty, Set(slots).count == slots.count else {
+            throw StageError.badStreams(expected: slots.count, got: ids.count)
+        }
+        let caches = try slots.map { try caches(ofSlot: $0) }
+        for target in slots {
+            if target == slot { sharing.tokens += 1 } else { parked[target]!.sharing.tokens += 1 }
+        }
+        return text.stageForwardRows(
+            ids: ids.map { MLXArray([$0], [1, 1]) }, streams: input, caches: caches)
+    }
+
+    /// `forward` for one new token of each of several conversations: `streams` holds one row per
+    /// slot, in the order of `slots`; returns the streams of those rows.
+    public func forwardRows(slots: [Int], ids: [Int32], streams: Data?) throws -> Data {
+        var input: MLXArray? = nil
+        if let streams {
+            let expected = ids.count * streamWidth * streamDType.size
+            guard streamWidth > 0, streams.count == expected else {
+                throw StageError.badStreams(expected: expected, got: streams.count)
+            }
+            input = MLXArray(streams, [1, ids.count, streamWidth], dtype: streamDType)
+        }
+        let output = try runRows(slots: slots, ids: ids, input: input)
+        eval(output, try slots.map { try caches(ofSlot: $0) })
+        streamWidth = output.dim(2)
+        streamDType = output.dtype
+        return output.asData(access: .copy).data
+    }
+
+    /// The output head on every row of `streams` (`rows` rows): the `count` most likely tokens
+    /// of each row with their scores, best first. The head's weights are read once for all rows.
+    public func candidatesOfRows(streams: Data, rows: Int, width: Int, dtype: DType, count: Int) throws
+        -> [(ids: [Int32], logits: [Float])]
+    {
+        guard case .text(let text) = model else { throw StageError.unsupportedModel("rows of several conversations") }
+        let expected = rows * width * dtype.size
+        guard streams.count == expected else { throw StageError.badStreams(expected: expected, got: streams.count) }
+        let logits = text.stageLogitsOfRows(streams: MLXArray(streams, [1, rows, width], dtype: dtype))
+        let scores = logits.asType(.float32).reshaped(rows, -1)
+        let order = argSort(-scores, axis: -1)[0..., 0 ..< min(count, scores.dim(-1))]
+        let best = takeAlong(scores, order, axis: -1)
+        let top = order.asType(.int32)
+        eval(top, best)
+        return (0 ..< rows).map { (top[$0].asArray(Int32.self), best[$0].asArray(Float.self)) }
+    }
+
+    /// Last stage: `forwardToCandidates` for one new token of each of several conversations.
+    public func forwardRowsToCandidates(
+        slots: [Int], ids: [Int32], streams: Data, width: Int, dtype: DType, count: Int
+    ) throws -> [(ids: [Int32], logits: [Float])] {
+        streamWidth = width
+        streamDType = dtype
+        if drafter != nil { for target in slots { forgetLastPass(slot: target) } }
+        let out = try forwardRows(slots: slots, ids: ids, streams: streams)
+        return try candidatesOfRows(streams: out, rows: ids.count, width: streamWidth, dtype: streamDType, count: count)
     }
 
     /// Last stage: runs the layers, then returns the `count` most likely tokens.
@@ -764,35 +861,62 @@ public final class Stage {
     // MARK: - MTP drafts (development)
 
     /// DEVELOPMENT (`POMMIER_MTP_DIR`, last stage of a text model): the model's multi-token
-    /// prediction head runs next to the stage. After each pass it drafts the token that follows the
-    /// most likely next token, so the origin can send two rows in its next pass and get two tokens
-    /// for one trip around the ring when the draft holds. The directory holds the head's
-    /// `config.json` and its tensors; the stage's own directory must then hold the token embeddings.
+    /// prediction head runs next to the stage. After each pass it drafts the tokens that follow the
+    /// most likely next one (`POMMIER_DRAFT_DEPTH` of them, 3 by default), each from the head's
+    /// own output for the one before. The origin sends them as rows of its next pass, and gets
+    /// several tokens for one trip around the ring when they hold. The directory holds the head's
+    /// `config.json`, its tensors and the token embeddings.
     public struct RowCandidates: Sendable {
         public var ids: [Int32]
         public var logits: [Float]
     }
     public struct SpeculativeOutput: Sendable {
-        /// The candidates after each row asked for: the last row, or both rows of a two-row pass.
+        /// The candidates after each row asked for: the last row, or the row before the drafts and
+        /// each draft.
         public var rows: [RowCandidates]
-        /// The token drafted after the last row's best candidate.
-        public var draft: Int32?
-        public init(rows: [RowCandidates], draft: Int32?) {
+        /// The tokens drafted after the best candidate of the last row the stage expects to hold.
+        public var drafts: [Int32]
+        public init(rows: [RowCandidates], drafts: [Int32]) {
             self.rows = rows
-            self.draft = draft
+            self.drafts = drafts
         }
+    }
+    /// A pass whose last rows were drafts: its rows, and how many came before the drafts.
+    struct Pass {
+        let rows: Int
+        let split: Int
     }
     public var drafts: Bool { drafter != nil }
     public private(set) var draftMicroseconds: UInt64 = 0
     public private(set) var draftCalls = 0
     private var drafter: Qwen4ExpMTPDraftModel?
     private var drafterState: MTPDrafterState?
-    /// Streams of the previous pass, its ids, how many of its rows the head has read for certain,
-    /// and the tokens it was given on a guess after those.
+    private let draftDepth = max(1, min(7, Int(ProcessInfo.processInfo.environment["POMMIER_DRAFT_DEPTH"] ?? "") ?? 3))
+    /// The head stops drafting once the chance that all its drafts so far are right (the product
+    /// of their probabilities) falls under this (`POMMIER_DRAFT_CONFIDENCE`, 0.7 by default; 0 keeps every draft).
+    private let draftConfidence = Float(ProcessInfo.processInfo.environment["POMMIER_DRAFT_CONFIDENCE"] ?? "") ?? 0.7
+    /// Takes the most likely token, like `ArgMaxSampler`, and keeps its probability.
+    private final class ConfidentSampler: LogitSampler {
+        var probability: MLXArray?
+        func sample(logits: MLXArray) -> MLXArray {
+            let scores = logits.asType(.float32)
+            probability = exp(scores.max(axis: -1) - logSumExp(scores, axis: -1))
+            return argMax(logits, axis: -1)
+        }
+    }
+    private let confident = ConfidentSampler()
+    /// Streams of the previous pass and its ids.
     private var previousRows: MLXArray?
     private var previousIds: [Int32] = []
-    private var settledRows = 0
-    private var speculated: [Int32] = []
+    /// The tokens the head was given after the first rows of `previousRows` (a guess for the last
+    /// of them), and how many drafts it chained after those: entries its cache drops unless they
+    /// turn out right.
+    private var fedTokens: [Int32] = []
+    private var chained = 0
+    /// The last pass that kept a checkpoint (every stage).
+    private var lastPass: Pass?
+    /// The rows kept of the pass `rewindToCheckpoint` took back last (current conversation).
+    private var rewoundTo: Int?
 
     private func loadMTP() throws {
         guard let path = ProcessInfo.processInfo.environment["POMMIER_MTP_DIR"] ?? UserDefaults.standard.string(forKey: "POMMIER_MTP_DIR"),
@@ -813,100 +937,160 @@ public final class Stage {
     }
 
     /// Gives the head each row of `rows` `[1, k, width]` with the token that followed it; returns
-    /// its draft of the token after the last one.
-    private func feed(_ rows: MLXArray, _ tokens: [Int32]) -> Int32? {
+    /// its guess of the token after the last one (not evaluated).
+    private func feed(_ rows: MLXArray, _ tokens: [Int32]) -> MLXArray? {
         guard let drafter, case .text(let text) = model, var state = drafterState, !tokens.isEmpty else { return nil }
-        let started = DispatchTime.now().uptimeNanoseconds
         let k = tokens.count
         let all = MLXArray(tokens, [1, k])
         state.proposalAppended = 0
         state.seedToken = nil
         drafter.commitDrafterState(
             target: text, targetHidden: rows, draftTokens: all[0..., 0 ..< (k - 1)], acceptedCount: k - 1,
-            finalToken: all[0..., (k - 1)...], positionDeltas: nil, state: &state, sampler: ArgMaxSampler())
+            finalToken: all[0..., (k - 1)...], positionDeltas: nil, state: &state, sampler: confident)
         let guess = state.seedToken
         state.seedToken = nil
         state.proposalAppended = 0
-        if let guess { eval(guess, state.cache) } else { eval(state.cache) }
         drafterState = state
-        draftCalls += 1
-        draftMicroseconds += (DispatchTime.now().uptimeNanoseconds - started) / 1000
-        return guess?.reshaped(-1).asType(.int32).asArray(Int32.self).last
+        return guess
     }
 
-    /// Takes back the second row of the last two-row pass (every stage, when its draft was wrong).
-    public func rewindLastRow() throws {
-        guard case .text(let text) = model, text.stageRewind(cache: cache) else { throw StageError.cannotRewind }
-        sharing.tokens -= 1
-        sharing.marks.removeAll { $0.tokens > sharing.tokens }
+    /// One more draft after `token`, from the head's own output for it.
+    private func chain(after token: MLXArray) -> MLXArray? {
+        guard let drafter, case .text(let text) = model, var state = drafterState, let hidden = state.seedHidden else { return nil }
+        let next = drafter.draftBlock(
+            target: text, lastToken: token, lastHidden: hidden, sharedKV: [:], positionDeltas: nil,
+            queryOffset: 0, blockSize: 2, state: &state, sampler: confident)
+        state.proposalAppended = 0
+        drafterState = state
+        chained += 1
+        return next
     }
 
-    /// Last stage with the head loaded: `forwardToCandidates` for one row or two, plus a draft.
-    /// `rewind`: the origin refused the second row of the previous pass (already taken back here).
+    /// A conversation about to go through a pass of several conversations, which does not run
+    /// the head: its head drops what it took from its last pass and starts again after it.
+    private func forgetLastPass(slot target: Int) {
+        func trimmed(_ state: MTPDrafterState?, _ count: Int) -> MTPDrafterState? {
+            guard count > 0, var state else { return state }
+            trimPromptCache(state.cache, numTokens: count)
+            state.nextPosition -= count
+            return state
+        }
+        if target == slot {
+            drafterState = trimmed(drafterState, fedTokens.count + chained)
+            previousRows = nil
+            previousIds = []
+            fedTokens = []
+            chained = 0
+            lastPass = nil
+            rewoundTo = nil
+        } else if var held = parked[target] {
+            held.drafterState = trimmed(held.drafterState, held.fedTokens.count + held.chained)
+            held.previousRows = nil
+            held.previousIds = []
+            held.fedTokens = []
+            held.chained = 0
+            held.lastPass = nil
+            held.rewoundTo = nil
+            parked[target] = held
+        }
+    }
+
+    /// Drops the head's last `count` cache entries.
+    private func trimHead(_ count: Int) {
+        guard count > 0, var state = drafterState else { return }
+        trimPromptCache(state.cache, numTokens: count)
+        state.nextPosition -= count
+        drafterState = state
+    }
+
+    /// Takes back the drafts of the last pass (every stage, when one of them was refused): the
+    /// caches return to the state after its rows before the drafts.
+    public func rewindToCheckpoint() throws {
+        guard case .text(let text) = model, let pass = lastPass,
+            text.stageRewind(cache: cache, rows: pass.rows - pass.split)
+        else { throw StageError.cannotRewind }
+        lastPass = nil
+        rewoundTo = pass.split
+        sharing.tokens -= pass.rows - pass.split
+        // Read apart: `sharing` cannot be read inside the closure while `removeAll` changes it.
+        let kept = sharing.tokens
+        sharing.marks.removeAll { $0.tokens > kept }
+    }
+
+    /// Last stage with the head loaded: the candidates after the row before the drafts and after
+    /// each draft (the last `drafts` rows of `ids`), plus the next drafts. `rewound`: the origin
+    /// refused a draft of the previous pass (already taken back here).
     public func forwardSpeculative(
-        ids: [Int32], rewound: Bool, streams: Data, width: Int, dtype: DType, count: Int
+        ids: [Int32], drafts: Int, rewound: Bool, streams: Data, width: Int, dtype: DType, count: Int
     ) throws -> SpeculativeOutput {
         guard case .text(let text) = model, drafter != nil else {
             let top = try forwardToCandidates(ids: ids, streams: streams, width: width, dtype: dtype, count: count)
-            return SpeculativeOutput(rows: [RowCandidates(ids: top.ids, logits: top.logits)], draft: nil)
+            return SpeculativeOutput(rows: [RowCandidates(ids: top.ids, logits: top.logits)], drafts: [])
         }
-        // 1. Settle the head on what really followed the previous pass.
-        if var rows = previousRows {
-            var truth = Array(previousIds.dropFirst())
-            if rewound {
-                rows = rows[0..., 0 ..< 1, 0...]
-                truth = []
-            }
-            truth.append(ids[0])
-            let open = Array(truth[min(settledRows, truth.count)...])
+        var started = DispatchTime.now().uptimeNanoseconds
+        var headMicroseconds: UInt64 = 0
+        // 1. Settle the head on what really followed the rows the stages kept of the previous pass.
+        if let rows = previousRows {
+            let kept = rewound ? (rewoundTo ?? 1) : previousIds.count
+            let truth = Array(previousIds[1 ..< kept]) + [ids[0]]
             var same = 0
-            while same < speculated.count, same < open.count, speculated[same] == open[same] { same += 1 }
-            let extra = speculated.count - same
-            if extra > 0, var state = drafterState {
-                trimPromptCache(state.cache, numTokens: extra)
-                state.nextPosition -= extra
-                drafterState = state
-            }
-            if same < open.count {
-                _ = feed(rows[0..., (settledRows + same)..., 0...], Array(open[same...]))
-            }
+            while same < fedTokens.count, same < kept, fedTokens[same] == truth[same] { same += 1 }
+            trimHead(fedTokens.count - same + chained)
+            if same < kept { _ = feed(rows[0..., same ..< kept, 0...], Array(truth[same...])) }
         }
-        speculated = []
-        settledRows = 0
+        fedTokens = []
+        chained = 0
+        rewoundTo = nil
+        headMicroseconds += (DispatchTime.now().uptimeNanoseconds - started) / 1000
         // 2. The layers.
         streamWidth = width
         streamDType = dtype
         let expected = ids.count * width * dtype.size
         guard streams.count == expected else { throw StageError.badStreams(expected: expected, got: streams.count) }
-        let output = try run(ids: ids, input: MLXArray(streams, [1, ids.count, width], dtype: dtype), positions: nil)
-        // 3. The candidates of the last row, or of both rows of a two-row pass.
-        let logits = ids.count == 2 ? text.stageLogitsOfRows(streams: output) : text.stageLogits(streams: output)
+        let drafts = min(max(0, drafts), ids.count - 1)
+        let output = try run(
+            ids: ids, input: MLXArray(streams, [1, ids.count, width], dtype: dtype), positions: nil,
+            checkpointAfter: drafts > 0 ? ids.count - drafts : nil)
+        // 3. The candidates of the row before the drafts and of each draft.
+        let first = ids.count - drafts - 1
+        let logits = drafts > 0
+            ? text.stageLogitsOfRows(streams: output[0..., first..., 0...]) : text.stageLogits(streams: output)
         let scores = logits.asType(.float32).reshaped(-1, logits.dim(-1))
         let order = argSort(-scores, axis: -1)[0..., 0 ..< min(count, scores.dim(-1))]
         let best = takeAlong(scores, order, axis: -1)
         let top = order.asType(.int32)
         eval(top, best, output, cache)
-        var result = SpeculativeOutput(rows: [], draft: nil)
+        var result = SpeculativeOutput(rows: [], drafts: [])
         for row in 0 ..< scores.dim(0) {
             result.rows.append(RowCandidates(ids: top[row].asArray(Int32.self), logits: best[row].asArray(Float.self)))
         }
-        // 4. Draft on the most likely continuation.
+        // 4. The drafts the origin will keep if it takes the most likely tokens, then the token after
+        // them, and new drafts from there.
         let tops = result.rows.map { $0.ids[0] }
-        if ids.count == 2 {
-            if tops[0] == ids[1] {
-                result.draft = feed(output, [ids[1], tops[1]])
-                speculated = [ids[1], tops[1]]
-            } else {
-                // The second row was a wrong draft and will be taken back: draft again from the first.
-                result.draft = feed(output[0..., 0 ..< 1, 0...], [tops[0]])
-                speculated = [tops[0]]
+        var held = 0
+        while held < drafts, tops[held] == ids[first + 1 + held] { held += 1 }
+        let last = first + held
+        started = DispatchTime.now().uptimeNanoseconds
+        let tokens = Array(ids[1 ..< (last + 1)]) + [tops[held]]
+        confident.probability = nil
+        if var guess = feed(output[0..., 0 ... last, 0...], tokens) {
+            fedTokens = tokens
+            var chance: Float = 1
+            while true {
+                if draftConfidence > 0, let probability = confident.probability {
+                    eval(guess, probability)
+                    chance *= probability.item(Float.self)
+                    if chance < draftConfidence { break }
+                }
+                result.drafts.append(guess.asType(.int32).reshaped(-1).item(Int32.self))
+                guard result.drafts.count < draftDepth, let next = chain(after: guess) else { break }
+                guess = next
             }
-        } else {
-            let certain = Array(ids.dropFirst())
-            result.draft = feed(output, certain + [tops[0]])
-            settledRows = certain.count
-            speculated = [tops[0]]
+            eval(drafterState?.cache ?? [])
         }
+        headMicroseconds += (DispatchTime.now().uptimeNanoseconds - started) / 1000
+        draftCalls += 1
+        draftMicroseconds += headMicroseconds
         previousRows = output
         previousIds = ids
         return result

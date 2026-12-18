@@ -79,6 +79,13 @@ enum RunCommand {
         let bonjourSeconds = try a.double("bonjour-seconds", default: 5)
         let imagePaths = a.strings("image")
         let me = deviceID(&a)
+        // DEVELOPMENT: --bench-slots N runs the alternating-answers bench instead of one answer, each
+        // line of the prompt a prompt of its own; --bench-rows sends the conversations by groups in
+        // one pass (EXPERIMENTAL, POMMIER_BATCH_ROWS=1 on every device).
+        let benchSlots = try a.int("bench-slots", default: 0)
+        let benchSeconds = try a.double("bench-seconds", default: 60)
+        let benchRows = a.flag("bench-rows")
+        let benchGroups = try a.int("bench-groups", default: 3)
         try a.checkAllUsed()
         let images = try imagePaths.map { try readImage($0) }
         guard maxTokens >= 1, readPasses >= 1, chunkSize >= 1 else {
@@ -128,6 +135,21 @@ enum RunCommand {
             stamped("pipeline: " + chain.map { $0.rawValue }.joined(separator: " → ")
                 + "; prompt of \(promptCount) tokens in chunks of \(chunkSize)")
 
+            if benchSlots > 0 {
+                var options = InterleaveBench.Options()
+                options.slots = benchSlots
+                options.seconds = benchSeconds
+                options.answerTokens = maxTokens
+                options.windowSeconds = benchSeconds
+                options.rows = benchRows
+                options.rowGroups = benchGroups
+                let prompts = promptText.split(separator: "\n").map { tokenizer.encode(ChatPrompt.qwen4SingleUser(String($0), images: 0)) }
+                _ = try await InterleaveBench.run(
+                    origin: session.origin, prompts: prompts, stopTokens: tokenizer.stopTokenIDs, options: options
+                ) { stamped($0) }
+                await session.shutdown()
+                return
+            }
             var decoder = tokenizer.makeDecoder()
             print("")
             let report = try await session.generate(

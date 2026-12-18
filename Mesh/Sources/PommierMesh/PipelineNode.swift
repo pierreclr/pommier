@@ -359,8 +359,8 @@ public final class PipelineNode: @unchecked Sendable {
                 fail(id, .peerUnavailable, broken.0, broken.1)
                 return
             }
-            // DEVELOPMENT: a leading -1 is the rewind marker of a speculative pass; it has no state row.
-            let stateRows = ids.first == -1 ? ids.count - 1 : ids.count
+            // DEVELOPMENT: the negative ids before a speculative pass's tokens are markers, without state rows.
+            let stateRows = ids.count - ids.prefix { $0 < 0 }.count
             if let state, state.bytes.count != stateRows * state.width * state.dtype.byteSize {
                 fail(id, .protocolViolation, me, "state holds \(state.bytes.count) bytes for \(ids.count) tokens of width \(state.width)")
                 return
@@ -418,6 +418,46 @@ public final class PipelineNode: @unchecked Sendable {
                 }
                 session.replyConnection.sendQuietly(
                     .result(requestID: id, token: token, candidates: candidates, timings: timings))
+            }
+        case .forwardRows(let id, let slots, let ids, let state, var timings):
+            session.lastForwardNanoseconds = DispatchTime.now().uptimeNanoseconds
+            session.lastRequestID = id
+            if let broken = brokenState(session) {
+                fail(id, .peerUnavailable, broken.0, broken.1)
+                return
+            }
+            if let state, state.bytes.count != ids.count * state.width * state.dtype.byteSize {
+                fail(id, .protocolViolation, me, "state holds \(state.bytes.count) bytes for \(ids.count) rows of width \(state.width)")
+                return
+            }
+            let output: StageRowsOutput
+            let micros: UInt64
+            do {
+                (output, micros) = try await hosted.forwardRows(slots: slots.map(Int.init), ids: ids, state: state)
+            } catch {
+                fail(id, .runnerFailed, me, "layers \(slice.layers): \(error)")
+                return
+            }
+            timings.append(StageTiming(device: me, layers: slice.layers, computeMicroseconds: micros))
+            switch output {
+            case .state(let next):
+                guard let downstream = session.downstream else {
+                    fail(id, .protocolViolation, me, "the last stage produced a state instead of tokens")
+                    return
+                }
+                do {
+                    try await downstream.send(
+                        .forwardRows(requestID: id, slots: slots, ids: ids, state: next, timings: timings),
+                        timeout: configuration.sendTimeout)
+                } catch {
+                    markBroken(session, detail: "sending to it failed: \(error)")
+                }
+            case .candidates(let rows):
+                guard session.next == nil else {
+                    fail(id, .protocolViolation, me, "a middle stage produced tokens")
+                    return
+                }
+                session.replyConnection.sendQuietly(.rowResults(requestID: id, rows: rows, timings: timings))
             }
         case .reset(let id, let slot):
             do {
